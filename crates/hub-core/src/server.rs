@@ -45,6 +45,7 @@ use crate::config::{CoreConfig, ProxyOrigin};
 use crate::files;
 #[cfg(feature = "test-hooks")]
 use crate::files::FilesState;
+use crate::licenses;
 use crate::lock;
 use crate::log::Log;
 use crate::machines::Machines;
@@ -80,6 +81,7 @@ pub struct ServerConfig {
     pub updater: Arc<dyn Updater>,
     pub pty: Arc<dyn PtyHost>,
     pub computer_name: String,
+    pub licenses: &'static str,
 }
 
 impl ServerConfig {
@@ -155,6 +157,7 @@ pub(crate) fn body_limit_of(path: &str) -> usize {
 pub(crate) fn router(state: Arc<AppState>, parts: Router) -> Router {
     let routes = Router::new()
         .merge(passkey::routes(state.env.auth.clone()))
+        .merge(licenses::routes(state.config.licenses))
         .merge(parts)
         .merge(auth::routes(state.env.auth.clone()))
         .merge(lock::routes(state.env.auth.clone()))

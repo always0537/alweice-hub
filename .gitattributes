@@ -1,5 +1,7 @@
 # The install script templates are rendered as they are; keep LF on every OS.
 scripts/*.in text eol=lf
+# Written by `cargo xtask licenses`.
+crates/hub-cli/THIRD-PARTY-LICENSES.txt text eol=lf linguist-generated
 # Recorded ssh output, byte for byte (CR LF, a non-UTF-8 system message).
 crates/hub-ssh/tests/fixtures/** -text
 # Databases made by older versions.

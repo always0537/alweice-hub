@@ -348,6 +348,7 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
                 asking: Mutex::default(),
             }),
             pty: Arc::new(hub_platform::pty::Os),
+            licenses: crate::licenses::LICENSES,
         };
         let shutdown = platform.wait_for_shutdown();
         let running = match startup::start(opts, &*platform, Arc::new(SystemClock)).await {

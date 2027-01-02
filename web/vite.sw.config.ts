@@ -5,6 +5,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   publicDir: false,
   build: {
+    license: { fileName: 'licenses-sw.json' },
     emptyOutDir: false,
     lib: {
       entry: 'src/sw/sw.ts',

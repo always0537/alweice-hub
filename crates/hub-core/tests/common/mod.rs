@@ -186,6 +186,7 @@ impl TestCore {
             updater: self.updater.clone(),
             pty: Arc::new(self.pty.clone()),
             computer_name: "TEST-PC".to_string(),
+            licenses: "",
         };
         let server = self.rt.block_on(async {
             let listener = bind(port).await;

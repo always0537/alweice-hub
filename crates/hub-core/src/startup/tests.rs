@@ -13,6 +13,7 @@ fn opts(dir: &Path) -> ServeOptions {
         hooks: TestHooks::default(),
         updater: Arc::new(NoUpdate),
         pty: Arc::new(FakePtyHost::default()),
+        licenses: "",
     }
 }
 

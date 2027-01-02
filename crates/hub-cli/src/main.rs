@@ -3,6 +3,7 @@ mod askpass;
 mod autostart;
 mod config;
 mod install;
+mod licenses;
 mod manage;
 mod password;
 mod paths;
@@ -109,6 +110,8 @@ enum Command {
         #[arg(long, hide = true, requires = "step")]
         by: Option<By>,
     },
+    /// Print the license of Alweice Hub and those of the open-source packages in it
+    Licenses,
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
         /// Also delete the data folder (database, settings, logs)
@@ -253,6 +256,7 @@ fn main() -> ExitCode {
                 )
             }
         }
+        Command::Licenses => licenses::print(),
         Command::Uninstall { purge } => {
             with_ctx(|ctx| terminal::outside(ctx, outside, |ctx| uninstall::run(ctx, purge)))
         }
