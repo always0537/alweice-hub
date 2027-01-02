@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use hub_base::bus::Bus;
@@ -44,6 +44,7 @@ pub(crate) struct Slot {
     pub(crate) known: Mutex<Known>,
     numbers: AtomicU64,
     pub(crate) leaving: AtomicUsize,
+    pub(crate) removed: AtomicBool,
     pub(crate) metadata: Mutex<Option<Metadata>>,
     pub(crate) connection: tokio::sync::Mutex<Option<Connection>>,
     pub(crate) renewals: Mutex<Renewals>,
@@ -64,6 +65,7 @@ impl Slot {
             known: Mutex::new(known),
             numbers: AtomicU64::new(0),
             leaving: AtomicUsize::new(0),
+            removed: AtomicBool::new(false),
             metadata: Mutex::default(),
             connection: tokio::sync::Mutex::default(),
             renewals: Mutex::default(),
@@ -73,6 +75,10 @@ impl Slot {
 
     pub(crate) fn next_number(&self) -> u64 {
         self.numbers.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub(crate) fn is_removed(&self) -> bool {
+        self.removed.load(Ordering::SeqCst)
     }
 
     pub(crate) fn sign_in(&self) -> Option<SignIn> {
@@ -111,6 +117,9 @@ impl Services {
     ) -> Result<(), String> {
         let (services, slot) = (self.clone(), slot.clone());
         let changed = self.0.db.call(move |c| {
+            if slot.is_removed() {
+                return Ok(());
+            }
             let id = &slot.id;
             let before = slot.sign_in();
             let tx = c.transaction()?;

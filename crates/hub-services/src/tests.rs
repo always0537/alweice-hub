@@ -9,6 +9,8 @@ fn no_path_goes_to_another_machine() {
         "/api/services",
         "/api/services/refresh",
         "/api/services/callback",
+        "/api/services/accounts",
+        "/api/services/accounts/4f0c",
         "/api/services/accounts/4f0c/tools",
         "/api/services/accounts/4f0c/switches",
         "/api/services/accounts/4f0c/app",

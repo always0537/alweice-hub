@@ -113,6 +113,8 @@ impl Switch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotSet {
     NoAccount,
+    SameName,
+    LastAccount,
     NoTool(String),
     Connected,
     NoClientSecret,
@@ -313,8 +315,8 @@ impl Services {
         mut set: BTreeMap<String, Setting>,
     ) -> Result<(), NotSet> {
         let slot = self.slot(account).ok_or(NotSet::NoAccount)?;
-        let services = self.clone();
-        let done = self.0.db.call(move |c| {
+        let (services, of) = (self.clone(), slot.clone());
+        let done = self.write(&of, move |c| {
             {
                 let known = lock(&slot.known);
                 let has = |name: &String| known.list().iter().any(|tool| tool["name"] == **name);
@@ -341,7 +343,7 @@ impl Services {
             services.tell();
             Ok(Ok(()))
         });
-        done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
+        done.await
     }
 
     pub(crate) async fn set_switch(
@@ -351,13 +353,13 @@ impl Services {
         switch: Switch,
     ) -> Result<(), NotSet> {
         let slot = self.slot(account).ok_or(NotSet::NoAccount)?;
-        let services = self.clone();
-        let done = self.0.db.call(move |c| {
+        let (services, of) = (self.clone(), slot.clone());
+        let done = self.write(&of, move |c| {
             let before = lock(&slot.known).switches_on(&machine);
             let mut after = before.clone();
             switch.apply(&mut after);
             if after == before {
-                return Ok(());
+                return Ok(Ok(()));
             }
             store::save_switch(c, &slot.id, &machine, &switch, before.starts_on)?;
             {
@@ -370,9 +372,9 @@ impl Services {
             }
             services.note_change();
             services.tell();
-            Ok(())
+            Ok(Ok(()))
         });
-        done.await.map_err(NotSet::Database)
+        done.await
     }
 
     pub(crate) fn tell(&self) {

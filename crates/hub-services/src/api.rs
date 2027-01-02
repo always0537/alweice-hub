@@ -16,15 +16,19 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::ServicesState;
+use crate::accounts::Described;
 use crate::app::{EnteredApp, valid_client_id, valid_client_secret};
 use crate::errors::{SignInError, conflict, over};
 use crate::secret::Secret;
-use crate::services::{Services, Slot};
+use crate::service::Service;
+use crate::services::{Services, Slot, lock};
 use crate::settings::{NotSet, Setting, Switch};
 use crate::sign_in::Returned;
 
 const SERVICES_PATH: &str = "/api/services";
 const REFRESH_PATH: &str = "/api/services/refresh";
+const ACCOUNTS_PATH: &str = "/api/services/accounts";
+const ACCOUNT_PATH: &str = "/api/services/accounts/{id}";
 const TOOLS_PATH: &str = "/api/services/accounts/{id}/tools";
 const SWITCHES_PATH: &str = "/api/services/accounts/{id}/switches";
 const APP_PATH: &str = "/api/services/accounts/{id}/app";
@@ -38,6 +42,8 @@ pub(crate) fn routes() -> Router<ServicesState> {
     Router::new()
         .route(SERVICES_PATH, get(list))
         .route(REFRESH_PATH, post(refresh))
+        .route(ACCOUNTS_PATH, post(add))
+        .route(ACCOUNT_PATH, put(describe).delete(remove))
         .route(TOOLS_PATH, put(set_tools))
         .route(SWITCHES_PATH, put(set_switch))
         .route(APP_PATH, put(set_app))
@@ -81,6 +87,80 @@ async fn refresh(State(state): State<ServicesState>, auth: Option<Extension<Auth
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
+async fn add(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(refused) = browser_sign_in(auth) {
+        return refused;
+    }
+    let services = &state.services;
+    let (first, described) = match read_new(services, body) {
+        Ok(read) => read,
+        Err(e) => return e.into_response(),
+    };
+    let Service { id, name, .. } = &first.service;
+    match services.add_account(id, described).await {
+        Ok(slot) => (StatusCode::CREATED, Json(slot.view())).into_response(),
+        Err(why) => not_set(services, name, why),
+    }
+}
+
+fn read_new(
+    services: &Services,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(Arc<Slot>, Described), ApiError> {
+    let body = object(body)?;
+    let first = services.first_slot(string_field(&body, "service")?);
+    let first = first.ok_or_else(ApiError::not_found)?;
+    Ok((first, read_described(&body)?))
+}
+
+fn read_described(body: &Map<String, Value>) -> Result<Described, ApiError> {
+    Described::valid(string_field(body, "name")?, string_field(body, "about")?)
+}
+
+async fn describe(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let (_, slot) = match asked(&state, auth, &id) {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
+    };
+    let described = match object(body).and_then(|body| read_described(&body)) {
+        Ok(described) => described,
+        Err(e) => return e.into_response(),
+    };
+    let done = state.services.describe_account(&slot, described).await;
+    now_set(&state.services, &slot, done)
+}
+
+async fn remove(
+    State(state): State<ServicesState>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(refused) = browser_sign_in(auth) {
+        return refused;
+    }
+    let services = &state.services;
+    let Some(slot) = services.slot(&id) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    match services.remove_account(&slot).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(NotSet::Connected) => {
+            let name = lock(&slot.known).account.name.clone();
+            conflict(format!("Disconnect {name} first.")).into_response()
+        }
+        Err(why) => not_set(services, &slot.service.name, why),
+    }
+}
+
 async fn set_tools(
     State(state): State<ServicesState>,
     auth: Option<Extension<Auth>>,
@@ -100,16 +180,21 @@ async fn set_tools(
 }
 
 fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Response {
-    let name = &slot.service.name;
-    let refused = match done {
-        Ok(()) => return Json(slot.view()).into_response(),
-        Err(NotSet::NoAccount) => ApiError::not_found(),
-        Err(NotSet::NoTool(tool)) => {
-            ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
-        }
-        Err(NotSet::Connected) => conflict(format!("Disconnect {name} first.")),
-        Err(NotSet::NoClientSecret) => ApiError::bad_request("Enter the client secret too."),
-        Err(NotSet::Database(e)) => services.internal(e),
+    match done {
+        Ok(()) => Json(slot.view()).into_response(),
+        Err(why) => not_set(services, &slot.service.name, why),
+    }
+}
+
+fn not_set(services: &Services, name: &str, why: NotSet) -> Response {
+    let refused = match why {
+        NotSet::NoAccount => ApiError::not_found(),
+        NotSet::NoTool(tool) => ApiError::bad_request(format!("{name} has no tool \"{tool}\".")),
+        NotSet::SameName => conflict(format!("Another account of {name} has this name.")),
+        NotSet::LastAccount => conflict(format!("{name} needs at least one account.")),
+        NotSet::Connected => conflict(format!("Disconnect {name} first.")),
+        NotSet::NoClientSecret => ApiError::bad_request("Enter the client secret too."),
+        NotSet::Database(e) => services.internal(e),
     };
     refused.into_response()
 }

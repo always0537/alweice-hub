@@ -67,6 +67,50 @@ pub(crate) fn add_account(
     })
 }
 
+pub(crate) fn copy_settings(c: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO service_tools (account_id, tool, setting)
+         SELECT ?2, tool, setting FROM service_tools WHERE account_id = ?1",
+        [from, to],
+    )?;
+    c.execute(
+        "INSERT INTO service_apps (account_id, client_id, client_secret)
+         SELECT ?2, client_id, client_secret FROM service_apps WHERE account_id = ?1",
+        [from, to],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn describe_account(
+    c: &Connection,
+    account: &str,
+    name: &str,
+    about: &str,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE service_accounts SET name = ?2, about = ?3 WHERE id = ?1",
+        [account, name, about],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn remove_account(c: &Connection, account: &str) -> rusqlite::Result<()> {
+    for table in [
+        "service_sign_ins",
+        "service_clients",
+        "service_tools",
+        "service_allowed",
+        "service_agents",
+        "service_projects",
+        "service_apps",
+    ] {
+        let sql = format!("DELETE FROM {table} WHERE account_id = ?1");
+        c.execute(&sql, [account])?;
+    }
+    c.execute("DELETE FROM service_accounts WHERE id = ?1", [account])?;
+    Ok(())
+}
+
 pub(crate) fn note_signed_in_once(c: &Connection, account: &str) -> rusqlite::Result<()> {
     let note = "UPDATE service_accounts SET signed_in_once = 1 WHERE id = ?1";
     c.execute(note, [account])?;

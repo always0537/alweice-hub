@@ -120,8 +120,9 @@ impl Services {
         slot: &Arc<Slot>,
         entered: EnteredApp,
     ) -> Result<(), NotSet> {
-        let (services, slot) = (self.clone(), slot.clone());
-        let done = self.0.db.call(move |c| {
+        let (services, of) = (self.clone(), slot);
+        let slot = slot.clone();
+        let done = self.write(of, move |c| {
             let app = {
                 let known = lock(&slot.known);
                 if known.is_connected() {
@@ -142,7 +143,7 @@ impl Services {
             services.tell();
             Ok(Ok(()))
         });
-        done.await.unwrap_or_else(|e| Err(NotSet::Database(e)))
+        done.await
     }
 }
 

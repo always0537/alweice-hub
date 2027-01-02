@@ -154,11 +154,17 @@ fn only_a_browser_signed_in_here() {
     let set = json!({ "set": { "a": "off" } }).to_string();
     let client_id = r#"{"clientId":"12.34"}"#;
     let [tools, app] = ["tools", "app"].map(|rest| path(&core, &cookie, rest));
+    let account = format!("/api/services/accounts/{}", account(&core));
+    let described = r#"{"name":"other","about":""}"#;
+    let new = json!({ "service": "jira", "name": "new", "about": "" }).to_string();
     let requests_of = [
         ("GET", "/api/services", None),
         ("POST", "/api/services/refresh", Some("{}")),
         ("PUT", tools.as_str(), Some(set.as_str())),
         ("PUT", app.as_str(), Some(client_id)),
+        ("POST", "/api/services/accounts", Some(new.as_str())),
+        ("PUT", account.as_str(), Some(described)),
+        ("DELETE", account.as_str(), None),
     ];
     for (method, path, body) in requests_of {
         let r = core.req(method, path, &[("Origin", &origin(&core)), JSON], body);

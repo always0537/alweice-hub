@@ -113,7 +113,7 @@ impl OneService {
         self.connect_to(&self.slot(), origin)
     }
 
-    fn connect_to(&self, slot: &Slot, origin: &str) -> Result<String, SignInError> {
+    pub(crate) fn connect_to(&self, slot: &Arc<Slot>, origin: &str) -> Result<String, SignInError> {
         let services = self.services();
         let connect = services.connect(slot, origin, BROWSER.to_string());
         self.core.rt.block_on(connect)
@@ -155,7 +155,7 @@ impl OneService {
         self.sign_in_slot(&self.services().first_slot(id).unwrap(), fake);
     }
 
-    pub(crate) fn sign_in_slot(&self, slot: &Slot, fake: &FakeService) {
+    pub(crate) fn sign_in_slot(&self, slot: &Arc<Slot>, fake: &FakeService) {
         let url = self.connect_to(slot, ORIGIN).unwrap();
         let code = Returned::Code(Secret(fake.authorize(&url)));
         self.come_back_with(&url, None, code).unwrap();

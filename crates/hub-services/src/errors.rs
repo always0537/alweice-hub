@@ -114,6 +114,7 @@ pub(crate) enum SignInError {
     WrongClientIdOrSecret,
     Slow,
     Cancelled,
+    Over,
     AnotherAddress,
     Database(String),
 }
@@ -157,6 +158,7 @@ impl SignInError {
                 "SIGN_IN_CANCELLED",
                 "You did not finish signing in. Try again when you are ready.",
             ),
+            SignInError::Over => over(),
             SignInError::Database(_) => ApiError::internal(),
             SignInError::Refused(why) => failed(not_accepted(name, why)),
             SignInError::AnotherAddress => {

@@ -348,3 +348,57 @@ fn each_request_is_for_one_account() {
         }
     }
 }
+
+#[test]
+fn adding_renaming_and_removing_an_account() {
+    let one = OneService::jira();
+    let core = &one.core;
+    core.set_password(PASSWORD);
+    let cookie = sign_in(core);
+    let ask = |method: &str, path: &str, body: Value| {
+        let r = browser(core, &cookie, method, path, Some(&body.to_string()));
+        let body = match r.status {
+            204 => Value::Null,
+            _ => r.json(),
+        };
+        (r.status, body)
+    };
+    let refused = |answer: (u16, Value)| {
+        let text = |key: &str| answer.1["error"][key].as_str().unwrap().to_string();
+        (answer.0, text("code"), text("message"))
+    };
+    let conflict = |message: &str| (409, "CONFLICT".to_string(), message.to_string());
+    let new = |name: &str| json!({ "service": "jira", "name": name, "about": "For work" });
+
+    let (status, added) = ask("POST", ACCOUNTS_PATH, new("work"));
+    assert_eq!((status, &added["name"]), (201, &json!("work")));
+    let shown = serde_json::to_value(one.services().views()).unwrap();
+    assert_eq!(shown[0]["accounts"][1], added);
+    let same = refused(ask("POST", ACCOUNTS_PATH, new("Work")));
+    assert_eq!(same, conflict("Another account of Jira has this name."));
+    let (status, _) = ask("POST", ACCOUNTS_PATH, new("my work"));
+    assert_eq!(status, 400);
+    let of_none = json!({ "service": "nope", "name": "a", "about": "" });
+    assert_eq!(ask("POST", ACCOUNTS_PATH, of_none).0, 404);
+
+    let path = |id: &str| format!("{ACCOUNTS_PATH}/{id}");
+    let work = path(added["id"].as_str().unwrap());
+    let (status, renamed) = ask("PUT", &work, json!({ "name": "WORK", "about": "" }));
+    let expected = (200, &json!("WORK"), &added["id"]);
+    assert_eq!((status, &renamed["name"], &renamed["id"]), expected);
+    let taken = refused(ask("PUT", &work, json!({ "name": "main", "about": "" })));
+    assert_eq!(taken, conflict("Another account of Jira has this name."));
+    let (status, _) = ask("PUT", &path("nope"), json!({ "name": "a", "about": "" }));
+    assert_eq!(status, 404);
+
+    one.sign_in_slot(&one.services().slots()[1], &one.fake);
+    let connected = refused(ask("DELETE", &work, json!({})));
+    assert_eq!(connected, conflict("Disconnect WORK first."));
+    let first = path(&one.slot().id);
+    assert_eq!(ask("DELETE", &first, json!({})).0, 204);
+    assert_eq!(ask("DELETE", &first, json!({})).0, 204);
+    assert_eq!(ask("DELETE", &path("nope"), json!({})).0, 204);
+    one.sign_out();
+    let last = refused(ask("DELETE", &work, json!({})));
+    assert_eq!(last, conflict("Jira needs at least one account."));
+}

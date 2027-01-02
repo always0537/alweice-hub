@@ -52,7 +52,7 @@ impl Services {
 
     pub(crate) async fn connect(
         &self,
-        slot: &Slot,
+        slot: &Arc<Slot>,
         origin: &str,
         id_hash: String,
     ) -> Result<String, SignInError> {
@@ -108,7 +108,7 @@ impl Services {
 
     async fn registered(
         &self,
-        slot: &Slot,
+        slot: &Arc<Slot>,
         metadata: &Metadata,
         redirect_uri: &str,
         deadline: Instant,
@@ -120,13 +120,16 @@ impl Services {
         }
         let oauth = self.oauth(slot);
         let id = oauth.register(metadata, redirect_uri, deadline).await?;
-        let row = (slot.id.clone(), redirect_uri.to_string(), id.clone());
-        let saved = self
-            .0
-            .db
-            .call(move |c| store::save_client(c, &row.0, &row.1, &row.2));
-        saved.await.map_err(SignInError::Database)?;
-        Ok(id)
+        let (slot, row) = (slot.clone(), (redirect_uri.to_string(), id.clone()));
+        let saved = self.0.db.call(move |c| {
+            let is_kept = !slot.is_removed();
+            if is_kept {
+                store::save_client(c, &slot.id, &row.0, &row.1)?;
+            }
+            Ok(is_kept)
+        });
+        let is_kept = saved.await.map_err(SignInError::Database)?;
+        is_kept.then_some(id).ok_or(SignInError::Over)
     }
 
     pub(crate) fn returned(&self, state: &str, id_hash: &str) -> Option<(Arc<Slot>, Pending)> {
@@ -177,6 +180,9 @@ impl Services {
         code: Secret,
     ) -> Result<(), SignInError> {
         let _turn = slot.turn.lock().await;
+        if slot.is_removed() {
+            return Err(SignInError::Over);
+        }
         let _exchange = self
             .exchange_starts()
             .ok_or(SignInError::Unreachable(Reason::Failed))?;
