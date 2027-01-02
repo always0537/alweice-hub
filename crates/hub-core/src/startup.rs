@@ -37,6 +37,7 @@ pub struct ServeOptions {
     pub hooks: TestHooks,
     pub updater: Arc<dyn Updater>,
     pub pty: Arc<dyn PtyHost>,
+    pub licenses: &'static str,
 }
 
 #[derive(Debug)]
@@ -271,6 +272,7 @@ pub async fn start(
             updater: opts.updater,
             pty: opts.pty,
             computer_name,
+            licenses: opts.licenses,
         },
     )
     .await

@@ -30,6 +30,7 @@ function pictureLibPlugin(): Plugin {
 export default defineConfig({
   plugins: [vue(), tailwindcss(), pictureLibPlugin()],
   build: {
+    license: { fileName: 'licenses-app.json' },
     // The core's CSP (default-src 'self') blocks data: fonts, and Vite would inline the small ones.
     assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
   },

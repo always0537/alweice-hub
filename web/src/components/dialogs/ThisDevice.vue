@@ -26,6 +26,11 @@ const LISTED = [
   { id: 'fingerprint', label: texts.fingerprintUnlock },
 ] as const
 
+const LICENSES = [
+  { href: '/api/licenses', label: texts.licensesOfHub },
+  { href: '/THIRD-PARTY-LICENSES.txt', label: texts.licensesOfWebApp },
+]
+
 const row = 'flex gap-x-4 gap-y-2 px-3.5 py-3 max-md:flex-col md:items-baseline'
 const label = 'text-[13px] leading-[30px] font-medium md:w-36 md:shrink-0'
 const line = 'text-[13px] leading-[30px]'
@@ -71,6 +76,22 @@ const line = 'text-[13px] leading-[30px]'
           <p v-if="mine.passkey" :class="line" data-test="fingerprint-on">{{ texts.fingerprintOn }}</p>
           <FingerprintSetup v-else @done="load" />
         </template>
+      </div>
+    </div>
+
+    <div :class="row" data-test="licenses">
+      <h4 :class="label">{{ texts.licenses }}</h4>
+      <div :class="[line, 'flex flex-wrap gap-x-4']">
+        <a
+          v-for="{ href, label: name } in LICENSES"
+          :key="href"
+          :href="href"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-accent hover:underline"
+        >
+          {{ name }}
+        </a>
       </div>
     </div>
 

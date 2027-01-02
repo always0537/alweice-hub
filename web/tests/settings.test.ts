@@ -247,6 +247,16 @@ describe('This device', () => {
     expect(isKept()).toEqual(['monokai', 'monokai'])
   })
 
+  it('links to the licenses of the Hub and of the web app', async () => {
+    await start()
+    await openAt(() => openSettings())
+    const links = byTest('licenses').findAll('a')
+    expect(links.map((a) => [a.text(), a.attributes('href')])).toEqual([
+      ['Alweice Hub', '/api/licenses'],
+      ['Web app', '/THIRD-PARTY-LICENSES.txt'],
+    ])
+  })
+
   it('without the device list: only what needs it waits, or can be tried again', async () => {
     await start()
     answer('GET /api/devices', 'pending')

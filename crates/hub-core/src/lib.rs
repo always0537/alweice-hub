@@ -3,6 +3,7 @@ pub mod auth;
 #[cfg(test)]
 mod forward;
 pub mod guard;
+mod licenses;
 mod lock;
 mod passkey;
 #[cfg(test)]

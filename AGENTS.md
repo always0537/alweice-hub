@@ -86,6 +86,25 @@ reason).
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
 `cargo xtask smoke-scan` shows what `agent scan` finds on this machine (real CLIs, `--version` only).
 
+## Licenses of packages
+
+What a release ships brings the licenses of the packages in it, in two lists that are made for you:
+
+- **The executable:** after a change to `Cargo.lock`, to the Rust version or to ported code, run
+  `cargo xtask licenses` and commit `crates/hub-cli/THIRD-PARTY-LICENSES.txt`. `cargo xtask
+  check-licenses` (part of `cargo xtask ci`) fails when it is out of date. `alweice-hub licenses`
+  prints it.
+- **The web app:** `npm run build` writes it into `web/dist` (`web/scripts/licenses.mjs`).
+
+Both stop when a package needs a look:
+
+- **Its license is not allowed yet:** read it first. Add it to `ALLOWED` only if it lets us release
+  the Hub under the MIT license.
+- **Its text is missing:** copy it from the repository of the package into `xtask/licenses/` or
+  `web/licenses/`, and name it in `MISSING` or `NOT_INSTALLED`.
+
+Code ported from another project goes into `OTHERS` in `xtask/src/licenses.rs` with its license.
+
 ## Where new code goes
 
 - Only one crate uses it: in that crate.

@@ -7,8 +7,8 @@ use std::time::Instant;
 use crate::changes::{self, Pick, Rust, Selection, Vitest, Workspace};
 use crate::junit::{self, Counts, TestCase};
 use crate::{
-    e2e_report, empty_binaries, hakari, kinds, layers, nextest, platform, repo_root, rust_report,
-    tags,
+    e2e_report, empty_binaries, hakari, kinds, layers, licenses, nextest, platform, repo_root,
+    rust_report, tags,
 };
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
@@ -588,6 +588,7 @@ const STEPS: &[&str] = &[
     "rust tests (release build)",
     "check-hakari",
     "check-release-features",
+    "check-licenses",
     "check-layers",
     "check-tags",
     "check-platform",
@@ -640,6 +641,7 @@ fn run_step(
         }
         "check-hakari" => hakari::run(env.ci),
         "check-release-features" => hakari::run_release_features(),
+        "check-licenses" => licenses::check(),
         "check-layers" => layers::run(),
         "check-tags" => tags::run(),
         "check-platform" => platform::run(),

@@ -37,6 +37,7 @@ async fn a_stop_ends_the_transfers_first_and_waits_for_every_part() {
         updater: Arc::new(FakeUpdater::default()),
         pty: Arc::new(FakePtyHost::default()),
         computer_name: "TEST-PC".to_string(),
+        licenses: "",
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut server = serve(listener, conn, config).await.unwrap();

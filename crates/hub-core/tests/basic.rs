@@ -20,6 +20,7 @@ const PARTS: &[(&str, &str)] = &[
     ("machines", "/api/machines"),
     ("transfers", "/api/transfers"),
     ("terminals", "/api/terminals"),
+    ("licenses", "/api/licenses"),
 ];
 
 fn core() -> (TestCore, String) {

@@ -9,6 +9,7 @@ mod hakari;
 mod junit;
 mod kinds;
 mod layers;
+mod licenses;
 mod nextest;
 mod platform;
 mod release;
@@ -28,8 +29,8 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: cargo xtask <command>
 
   ci [--all]      Run every check: fmt, clippy, tests, check-hakari, check-release-features,
-                  check-layers, check-tags, check-platform, check-kinds, check-cli-core,
-                  check-versions, check-workflows, check-e2e-imports, web build and tests. Only
+                  check-licenses, check-layers, check-tags, check-platform, check-kinds,
+                  check-cli-core, check-versions, check-workflows, check-e2e-imports, web build and tests. Only
                   the tests the changes since HUB_TEST_BASE (default: the merge-base with origin/master)
                   affect; --all or HUB_TEST_ALL=1 runs every test. HUB_TEST_OS_ONLY=1 keeps of
                   the selected tests only those of hub-platform and those that run the built
@@ -43,6 +44,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
   check-release-features
                   Check that the third-party features of the release build are the ones in
                   xtask/release-features.txt, and that no feature for tests is on in it
+  check-licenses  Check that crates/hub-cli/THIRD-PARTY-LICENSES.txt is what `licenses` writes now:
+                  the licenses of everything in the released executables
+  licenses        Write that file; fails on a license nobody allowed yet or one without its text
   check-layers    Check that the crates of the core depend on each other only along the edges in
                   xtask/src/layers.rs
   check-tags      Check that every test file of the core and the CLI says in its crate's
@@ -123,6 +127,8 @@ fn main() -> ExitCode {
         ["check-hakari"] => hakari::run(nextest::Env::read().ci),
         ["check-release-features"] => hakari::run_release_features(),
         ["check-layers"] => layers::run(),
+        ["check-licenses"] => licenses::check(),
+        ["licenses"] => licenses::write(),
         ["check-tags"] => tags::run(),
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
