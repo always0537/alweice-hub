@@ -5,7 +5,7 @@ use hub_base::testing::{Client, PASSWORD, PartCore, browser, sign_in};
 
 use super::*;
 use crate::testing::one_service::{OneService, end_sign_in, is_over, reached};
-use crate::testing::{FakeService, Reply, Step, migrations, tool};
+use crate::testing::{FakeService, Reply, Step, first_account, migrations, tool};
 use crate::{Deps, Hooks, Service, ServiceState, ServicesState, assemble, rules};
 
 type Core = PartCore<ServicesState, Hooks>;
@@ -53,8 +53,9 @@ fn state(core: &Core) -> ServiceState {
 }
 
 fn sign_out(core: &Client, cookie: &str) {
-    let path = "/api/services/jira/sign-in";
-    let r = browser(core, cookie, "DELETE", path, None);
+    let account = first_account(core, cookie, "jira");
+    let path = format!("/api/services/accounts/{account}/sign-in");
+    let r = browser(core, cookie, "DELETE", &path, None);
     assert_eq!(r.status, 204, "{}", r.body);
 }
 
@@ -205,8 +206,8 @@ fn the_number_of_a_sign_in() {
     assert_eq!(fake.seen(Step::Renew).len(), 1);
     assert_eq!(number(&core), first);
     let body = json!({ "set": { "getJiraIssue": "off" } }).to_string();
-    let path = "/api/services/jira/tools";
-    let r = browser(&core, &cookie, "PUT", path, Some(&body));
+    let path = format!("/api/services/accounts/{}/tools", account(&core));
+    let r = browser(&core, &cookie, "PUT", &path, Some(&body));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(number(&core), first);
 

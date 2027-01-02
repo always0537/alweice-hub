@@ -14,7 +14,7 @@ use crate::service::Service;
 use crate::services::{Services, Slot, lock};
 use crate::settings::NotSet;
 use crate::sign_in::Returned;
-use crate::status::{ServiceState, ServiceStatus};
+use crate::status::{AccountStatus, ServiceState};
 use crate::store;
 use crate::{Hooks, ServicesState};
 
@@ -202,7 +202,7 @@ impl OneService {
         self.core.rt.block_on(services.read_tools(&self.slot().id))
     }
 
-    pub(crate) fn status(&self) -> ServiceStatus {
+    pub(crate) fn status(&self) -> AccountStatus {
         self.services().status().remove(0)
     }
 

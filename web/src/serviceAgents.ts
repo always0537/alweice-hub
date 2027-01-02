@@ -3,7 +3,7 @@ import type { MachineId } from './api'
 import { onAgentEvent, onMachineResync, onResync } from './events'
 import { type HubAgent, listHubPlugins, type PluginProject } from './plugins'
 import { kindsOf } from './projectSwitches'
-import { isSwitching, type Service, switchOf, type SwitchPlace, whyOf } from './services'
+import { type Account, isSwitching, switchOf, type SwitchPlace, whyOf } from './services'
 import { texts } from './texts'
 
 export function useServiceAgents(machine: () => MachineId | null) {
@@ -74,28 +74,28 @@ export function useServiceAgents(machine: () => MachineId | null) {
   }
 }
 
-export function viewAgents(service: Service, machine: MachineId, agents: HubAgent[]) {
+export function viewAgents(account: Account, machine: MachineId, agents: HubAgent[]) {
   return agents.map(({ id, name }) => {
     const place: SwitchPlace = { machine, agent: id }
     return {
       id,
       name,
-      isOn: switchOf(service, place) ?? true,
-      busy: isSwitching(service.id, place),
+      isOn: switchOf(account, place) ?? account.startsOn,
+      busy: isSwitching(account.id, place),
     }
   })
 }
 
 export function viewKinds(
-  service: Service,
+  account: Account,
   machine: MachineId,
   project: string,
   agents: HubAgent[],
 ) {
   return kindsOf(agents).map(({ kind, name, agents }) => {
     const place: SwitchPlace = { machine, project, kind }
-    const set = switchOf(service, place)
-    const without = viewAgents(service, machine, agents)
+    const set = switchOf(account, place)
+    const without = viewAgents(account, machine, agents)
     const first = without[0]!.isOn
     const common = without.every(({ isOn }) => isOn === first) ? first : null
     const isOn = set ?? common
@@ -106,7 +106,7 @@ export function viewKinds(
       isSet: set !== null,
       mark: set === null ? null : texts.setForProject(name),
       why: isOn === null ? texts.withoutSetting(without) : null,
-      busy: isSwitching(service.id, place),
+      busy: isSwitching(account.id, place),
     }
   })
 }

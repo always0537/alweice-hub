@@ -1,9 +1,13 @@
-use hub_base::testing::{JSON, PASSWORD, assert_error, browser, origin, sign_in, with_token};
+use hub_base::testing::{
+    JSON, PASSWORD, assert_error, browser, origin, sign_in, wait_until, with_token,
+};
 
 use super::*;
 use crate::app::EnteredApp;
 use crate::service::jira;
+use crate::status::ServiceState;
 use crate::testing::one_service::{OneService, app_with_secret, own_app};
+use crate::testing::state_of;
 
 fn read(slot: &Slot, body: Value) -> Result<EnteredApp, String> {
     read_app(Ok(Bytes::from(body.to_string())), slot).map_err(|refused| {
@@ -102,14 +106,14 @@ fn a_client_id_is_only_for_a_service_that_needs_one() {
     };
     let one = OneService::with_own_app();
     assert_eq!(refused(put(&one, "nope")), not_found);
-    let r = put(&one, "jira");
+    let r = put(&one, &one.slot().id);
     assert_eq!(r.status(), StatusCode::OK);
     let shown = body_of(r);
     assert_eq!(shown, serde_json::to_value(one.slot().view()).unwrap());
     assert_eq!(shown["app"]["clientId"], "12.34");
 
     let one = OneService::jira();
-    assert_eq!(refused(put(&one, "jira")), not_found);
+    assert_eq!(refused(put(&one, &one.slot().id)), not_found);
     assert_eq!(one.kept_app(), None);
 
     let r = now_set(&one.services(), &one.slot(), Err(NotSet::Connected));
@@ -264,7 +268,8 @@ fn only_a_browser_signed_in_here_turns_switches() {
     let core = &one.core;
     core.set_password(PASSWORD);
     let cookie = sign_in(core);
-    let path = "/api/services/jira/switches";
+    let path = format!("/api/services/accounts/{}/switches", one.slot().id);
+    let path = path.as_str();
     let off = json!({ "machine": "local", "agent": "a1", "on": false }).to_string();
     let off = Some(off.as_str());
 
@@ -283,4 +288,63 @@ fn only_a_browser_signed_in_here_turns_switches() {
     let r = browser(core, &cookie, "PUT", path, off);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(one.count("service_agents"), 1);
+}
+
+#[test]
+fn each_request_is_for_one_account() {
+    let mut one = OneService::with_app_secret();
+    let second = one.add_account("jira", "second").id.clone();
+    let core = &one.core;
+    core.set_password(PASSWORD);
+    let cookie = sign_in(core);
+    let ask = |method: &str, rest: &str, body: Value| {
+        let path = format!("/api/services/accounts/{second}/{rest}");
+        let r = browser(core, &cookie, method, &path, Some(&body.to_string()));
+        assert!(r.status < 300, "{}", r.body);
+        r
+    };
+    let views = || serde_json::to_value(one.services().views()).unwrap();
+    let first = views()[0]["accounts"][0].clone();
+    let only_the_second_is_now = |answer: Value| {
+        let accounts = views()[0]["accounts"].take();
+        assert_eq!(accounts, json!([first, answer]));
+        answer
+    };
+
+    let app = json!({ "clientId": "12.34", "clientSecret": "me" });
+    let shown = only_the_second_is_now(ask("PUT", "app", app).json());
+    assert_eq!(shown["app"]["clientId"], "12.34");
+    let turn = json!({ "machine": "local", "agent": "a1", "on": true });
+    let shown = only_the_second_is_now(ask("PUT", "switches", turn).json());
+    let switches = json!({ "local": { "agents": { "a1": true }, "projects": {} } });
+    assert_eq!(shown["switches"], switches);
+
+    let url = ask("POST", "connect", json!({})).json()["url"].take();
+    let url = url.as_str().unwrap();
+    let back = json!({ "state": state_of(url), "code": one.fake.authorize(url) }).to_string();
+    let r = browser(core, &cookie, "POST", CALLBACK_PATH, Some(&back));
+    assert_eq!(r.json(), json!({ "service": "jira", "account": second }));
+    let services = one.services();
+    wait_until("the tools", || services.status()[1].listed_at.is_some());
+    let set = json!({ "set": { "getJiraIssue": "off" } });
+    let shown = only_the_second_is_now(ask("PUT", "tools", set).json());
+    assert_eq!(shown["tools"][2]["setting"], "off");
+
+    assert_eq!(ask("DELETE", "sign-in", json!({})).status, 204);
+    let states = services.status().into_iter().map(|status| status.state);
+    assert_eq!(states.collect::<Vec<_>>(), [ServiceState::Off; 2]);
+
+    for (method, rest) in [
+        ("PUT", "tools"),
+        ("PUT", "switches"),
+        ("PUT", "app"),
+        ("POST", "connect"),
+        ("DELETE", "sign-in"),
+    ] {
+        for place in ["accounts/nope", "jira"] {
+            let path = format!("/api/services/{place}/{rest}");
+            let r = browser(core, &cookie, method, &path, Some("{}"));
+            assert_eq!(r.status, 404, "{method} {path}");
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use hub_services::testing::{FakeService, tool};
+use hub_services::testing::{FakeService, first_account, tool};
 use serde_json::{Value, json};
 
 use super::live::{add_agent, items, wait_until};
@@ -41,14 +41,19 @@ pub fn hub_with_jira(configure: impl FnOnce(&mut TestCore)) -> (Hub, FakeService
     (hub, fake)
 }
 
+pub fn path(hub: &Hub, rest: &str) -> String {
+    let account = first_account(&hub.c, &hub.cookie, "jira");
+    format!("/api/services/accounts/{account}/{rest}")
+}
+
 pub fn set(hub: &Hub, tool: &str, setting: &str) {
     let body = json!({ "set": { tool: setting } }).to_string();
-    let r = hub.page("PUT", "/api/services/jira/tools", &body);
+    let r = hub.page("PUT", &path(hub, "tools"), &body);
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
 pub fn switch(hub: &Hub, body: Value) {
-    let r = hub.page("PUT", "/api/services/jira/switches", &body.to_string());
+    let r = hub.page("PUT", &path(hub, "switches"), &body.to_string());
     assert_eq!(r.status, 200, "{}", r.body);
 }
 

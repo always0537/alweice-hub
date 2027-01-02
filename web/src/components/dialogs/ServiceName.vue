@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { type Service, servicesState } from '../../services'
+import { type Account, type Service, servicesState } from '../../services'
 import { texts } from '../../texts'
 import InfoTip from '../ui/InfoTip.vue'
 import ServiceLogo from '../ui/ServiceLogo.vue'
 
-const { service } = defineProps<{ service: Service }>()
+const { service, account } = defineProps<{ service: Service; account: Account }>()
 defineSlots<{ default?(): unknown }>()
 </script>
 
@@ -20,18 +20,18 @@ defineSlots<{ default?(): unknown }>()
         </div>
       </InfoTip>
     </div>
-    <div v-if="service.state !== 'off'" class="text-xs break-words text-muted">
+    <div v-if="account.state !== 'off'" class="text-xs break-words text-muted">
       <p
-        v-if="service.state === 'connected' && servicesState.signingIn?.service !== service.id"
+        v-if="account.state === 'connected' && servicesState.signingIn?.account !== account.id"
         data-test="service-state"
       >
         {{ texts.serviceConnected }}
       </p>
-      <p v-if="service.account !== null" data-test="service-account">
-        {{ texts.signedInAs(service.account) }}
+      <p v-if="account.signedInAs !== null" data-test="service-account">
+        {{ texts.signedInAs(account.signedInAs) }}
       </p>
-      <p v-if="service.sites.length > 0" data-test="service-sites">
-        {{ texts.serviceSites(service.sites) }}
+      <p v-if="account.sites.length > 0" data-test="service-sites">
+        {{ texts.serviceSites(account.sites) }}
       </p>
     </div>
   </div>

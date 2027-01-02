@@ -35,7 +35,7 @@ pub use mcp::McpResult;
 pub use service::{Lookup, Service};
 pub use services::Services;
 pub use settings::{NotSet, Setting};
-pub use status::{ServiceState, ServiceStatus};
+pub use status::{AccountStatus, ServiceState};
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration {

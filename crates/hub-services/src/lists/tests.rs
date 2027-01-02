@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::settings::Setting;
-use crate::status::{ServiceState, ServiceStatus};
+use crate::status::{AccountStatus, ServiceState};
 use crate::testing::one_service::OneService;
 use crate::testing::{Reply, Step, tool};
 
@@ -73,12 +73,12 @@ fn after_signing_in() {
     held.reached();
     let now = one.status();
     assert_eq!(now.state, ServiceState::Connected);
-    let shown = (now.account, now.sites.len(), now.listed_at);
+    let shown = (now.signed_in_as, now.sites.len(), now.listed_at);
     assert_eq!(shown, (None, 0, None));
     held.release();
     wait_until("the list", || one.told() == 2);
     let now = one.status();
-    assert_eq!(now.account.as_deref(), Some("Mei Lin"));
+    assert_eq!(now.signed_in_as.as_deref(), Some("Mei Lin"));
     assert_eq!(now.sites, ["example.atlassian.net"]);
     assert_eq!(now.listed_at, Some(START));
     assert_eq!(names(&one).unwrap(), TOOLS);
@@ -130,7 +130,7 @@ fn a_list_that_cannot_be_read() {
         let problem = Some(problem.to_string());
         wait_until("the problem", || one.status().list_problem == problem);
         one.core.restart();
-        let expected = ServiceStatus {
+        let expected = AccountStatus {
             list_problem: problem,
             ..before.clone()
         };
@@ -192,7 +192,7 @@ fn without_an_account_line() {
         listed(&one);
         let now = one.status();
         assert_eq!(now.state, ServiceState::Connected);
-        assert_eq!((now.account, now.list_problem), (None, None));
+        assert_eq!((now.signed_in_as, now.list_problem), (None, None));
         assert_eq!(now.sites, Vec::from_iter(shown));
         assert_eq!(names(&one).unwrap(), TOOLS);
     }
@@ -242,16 +242,16 @@ fn another_account_starts_clean() {
         one.sign_in();
         held.reached();
         let now = one.status();
-        assert_eq!((now.account, now.sites.len()), (None, 0));
+        assert_eq!((now.signed_in_as, now.sites.len()), (None, 0));
         assert_eq!(decide(), Decision::Ask);
         assert_eq!(one.count("service_allowed"), 0);
         assert_eq!(one.count("service_tools"), 2);
         assert_eq!(names(&one).unwrap(), TOOLS);
         held.release();
         if works {
-            wait_until("the account", || one.status().account.is_some());
+            wait_until("the account", || one.status().signed_in_as.is_some());
             let now = one.status();
-            assert_eq!(now.account.as_deref(), Some("Ana Diaz"));
+            assert_eq!(now.signed_in_as.as_deref(), Some("Ana Diaz"));
             assert_eq!(now.sites, ["other.example"]);
             assert_eq!(names(&one).unwrap(), ["new"]);
         } else {

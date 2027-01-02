@@ -2,10 +2,10 @@
 
 pub use hub_base::testing::*;
 pub use hub_services::testing::{
-    Call, FakeService, Held, Part, Reply, Seen, Step, requests, state_of, tool,
+    Call, FakeService, Held, Part, Reply, Seen, Step, first_account, requests, state_of, tool,
 };
 pub use hub_services::{
-    Hooks, McpResult, Service, ServiceError, ServiceState, ServiceStatus, Services,
+    AccountStatus, Hooks, McpResult, Service, ServiceError, ServiceState, Services,
 };
 
 use hub_services::ServicesState;
@@ -33,10 +33,14 @@ pub fn start_with_jira() -> (TestCore, String, FakeService) {
     (core, cookie, fake)
 }
 
-pub const APP: &str = "/api/services/jira/app";
+pub fn path(c: &Client, cookie: &str, rest: &str) -> String {
+    let account = first_account(c, cookie, "jira");
+    format!("/api/services/accounts/{account}/{rest}")
+}
 
 pub fn connect(c: &Client, cookie: &str) -> Resp {
-    browser(c, cookie, "POST", "/api/services/jira/connect", Some("{}"))
+    let path = path(c, cookie, "connect");
+    browser(c, cookie, "POST", &path, Some("{}"))
 }
 
 pub fn page(c: &Client, cookie: &str) -> String {
@@ -61,7 +65,8 @@ pub fn finish(c: &Client, cookie: &str, url: &str, mut fields: Value) -> Resp {
 }
 
 pub fn disconnect(c: &Client, cookie: &str) -> Resp {
-    browser(c, cookie, "DELETE", "/api/services/jira/sign-in", None)
+    let path = path(c, cookie, "sign-in");
+    browser(c, cookie, "DELETE", &path, None)
 }
 
 pub fn unlock(c: &Client, cookie: &str) {
@@ -94,14 +99,14 @@ pub fn read_tools(c: &TestCore) -> Result<Vec<Value>, ServiceError> {
     c.rt.block_on(c.state().services.read_tools(&account(c)))
 }
 
-pub fn status(c: &TestCore) -> ServiceStatus {
+pub fn status(c: &TestCore) -> AccountStatus {
     c.state().services.status().remove(0)
 }
 
 pub fn wait_until_listed(c: &TestCore) {
     wait_until("the tools and the account", || {
         let now = status(c);
-        now.listed_at.is_some() && now.account.is_some()
+        now.listed_at.is_some() && now.signed_in_as.is_some()
     });
 }
 

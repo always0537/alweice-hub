@@ -5,7 +5,7 @@ import { machineOf } from '../../machines'
 import { insteadOfPlugins, machineNameOf } from '../../pluginView'
 import { pluginsSupport } from '../../plugins'
 import { useServiceAgents } from '../../serviceAgents'
-import { followServices, refreshServices, servicesState } from '../../services'
+import { accountOf, followServices, refreshServices, servicesState } from '../../services'
 import { useSlow } from '../../slow'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
@@ -43,9 +43,9 @@ function toggle(id: string) {
   if (!open.delete(id)) open.add(id)
 }
 
-const isShown = (id: string) => servicesState.list?.some((s) => s.id === id) ?? false
+const isShown = (id: string) => accountOf(id) !== undefined
 const isSigningIn = computed(
-  () => servicesState.signingIn !== null && !isShown(servicesState.signingIn.service),
+  () => servicesState.signingIn !== null && !isShown(servicesState.signingIn.account),
 )
 const problems = computed(() =>
   [...servicesState.problems].flatMap(([id, { text }]) => (isShown(id) ? [] : [text])),
@@ -123,6 +123,7 @@ const problems = computed(() =>
         <ProjectServiceRow
           v-if="state.project !== null"
           :service="s"
+          :account="s.accounts[0]!"
           :machine="ui.machine"
           :project="state.project"
           :agents="agents"
@@ -130,10 +131,11 @@ const problems = computed(() =>
         <ServiceRow
           v-else
           :service="s"
+          :account="s.accounts[0]!"
           :machine="ui.machine"
           :agents="agents"
-          :open="open.has(s.id)"
-          @toggle="toggle(s.id)"
+          :open="open.has(s.accounts[0]!.id)"
+          @toggle="toggle(s.accounts[0]!.id)"
         />
       </template>
     </ul>

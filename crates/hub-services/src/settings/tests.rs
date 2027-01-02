@@ -755,10 +755,10 @@ fn setting_the_switches() {
     assert_eq!(switches(&one), json!({}));
 
     turn_agent(&one, "b", false);
-    let expected = local(json!({ "off": ["b"], "projects": {} }));
+    let expected = local(json!({ "agents": { "b": false }, "projects": {} }));
     assert_eq!(switches(&one), expected);
     turn_agent(&one, "a", false);
-    let expected = local(json!({ "off": ["a", "b"], "projects": {} }));
+    let expected = local(json!({ "agents": { "a": false, "b": false }, "projects": {} }));
     assert_eq!(switches(&one), expected);
     turn_agent(&one, "b", true);
     turn_agent(&one, "a", true);
@@ -779,7 +779,7 @@ fn setting_the_switches() {
         ("codex", None, json!({ "claude": false })),
     ] {
         turn_project(&one, kind, on);
-        let expected = local(json!({ "off": [], "projects": { "p1": kinds } }));
+        let expected = local(json!({ "agents": {}, "projects": { "p1": kinds } }));
         assert_eq!(switches(&one), expected);
     }
 
@@ -788,7 +788,7 @@ fn setting_the_switches() {
         on: false,
     };
     turn_on_machine(&one, "m1", off);
-    let there = json!({ "off": ["a"], "projects": {} });
+    let there = json!({ "agents": { "a": false }, "projects": {} });
     assert_eq!(switches(&one)["m1"], there);
     turn_project(&one, "claude", None);
     assert_eq!(switches(&one), json!({ "m1": there }));
@@ -804,8 +804,8 @@ fn the_switches_stay() {
     turn_project(&one, "claude", Some(true));
     turn_on_machine(&one, "m1", of_project("codex", Some(false)));
     let expected = json!({
-        "local": { "off": ["a1"], "projects": { "p1": { "claude": true } } },
-        "m1": { "off": [], "projects": { "p1": { "codex": false } } },
+        "local": { "agents": { "a1": false }, "projects": { "p1": { "claude": true } } },
+        "m1": { "agents": {}, "projects": { "p1": { "codex": false } } },
     });
     assert_eq!(switches(&one), expected);
 

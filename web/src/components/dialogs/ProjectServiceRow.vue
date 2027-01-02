@@ -4,14 +4,15 @@ import type { MachineId } from '../../api'
 import { useKeptFocus } from '../../keptFocus'
 import type { HubAgent } from '../../plugins'
 import { viewKinds } from '../../serviceAgents'
-import { problemOf, type Service, setSwitch } from '../../services'
+import { type Account, problemOf, type Service, setSwitch } from '../../services'
 import { texts } from '../../texts'
 import ServiceName from './ServiceName.vue'
 import SetForProject from './SetForProject.vue'
 import SwitchGrid from './SwitchGrid.vue'
 
-const { service, machine, project, agents } = defineProps<{
+const { service, account, machine, project, agents } = defineProps<{
   service: Service
+  account: Account
   machine: MachineId
   project: string
   agents: HubAgent[]
@@ -21,18 +22,18 @@ const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
 
 const kinds = computed(() =>
-  service.state === 'off' ? [] : viewKinds(service, machine, project, agents),
+  account.state === 'off' ? [] : viewKinds(account, machine, project, agents),
 )
 const changed = computed(() => kinds.value.filter(({ isSet }) => isSet))
 const hints = computed(() => kinds.value.filter(({ why }) => why !== null))
-const error = computed(() => problemOf(service.id, machine, project))
+const error = computed(() => problemOf(account.id, machine, project))
 const problem = computed(() => {
-  const what = service.problem ?? ''
-  return service.state === 'signInAgain' ? `${what} ${texts.signInInAllProjects}`.trim() : what
+  const what = account.problem ?? ''
+  return account.state === 'signInAgain' ? `${what} ${texts.signInInAllProjects}`.trim() : what
 })
 
 const set = (kind: string, on: boolean | null) =>
-  void setSwitch(service.id, { machine, project, kind }, on)
+  void setSwitch(account.id, { machine, project, kind }, on)
 function useDefault() {
   for (const { id } of changed.value) set(id, null)
 }
@@ -47,7 +48,7 @@ function useDefault() {
     :data-test="`service-${service.id}`"
   >
     <div class="grid items-center gap-x-3 gap-y-2 @min-[640px]:grid-cols-[minmax(0,1fr)_auto]">
-      <ServiceName :service="service">
+      <ServiceName :service="service" :account="account">
         <p v-for="one in hints" :key="one.id" data-test="service-kind-hint" :data-kind="one.id">
           {{ one.why }}
         </p>
@@ -62,7 +63,7 @@ function useDefault() {
       />
     </div>
     <p
-      v-if="service.state === 'off'"
+      v-if="account.state === 'off'"
       class="text-xs break-words text-muted"
       data-test="service-not-connected"
     >

@@ -249,8 +249,12 @@ impl FakeService {
         self.sign_in_to(&self.service().id, core, cookie);
     }
 
-    pub fn sign_in_to(&self, id: &str, core: &Client, cookie: &str) {
-        let path = format!("/api/services/{id}/connect");
+    pub fn sign_in_to(&self, service: &str, core: &Client, cookie: &str) {
+        self.sign_in_account(&first_account(core, cookie, service), core, cookie);
+    }
+
+    pub fn sign_in_account(&self, account: &str, core: &Client, cookie: &str) {
+        let path = format!("/api/services/accounts/{account}/connect");
         let r = browser(core, cookie, "POST", &path, Some("{}"));
         assert_eq!(r.status, 200, "{}", r.body);
         let url = r.json()["url"].as_str().unwrap().to_string();
@@ -258,12 +262,12 @@ impl FakeService {
         let r = browser(core, cookie, "POST", "/api/services/callback", Some(&body));
         assert_eq!(r.status, 200, "{}", r.body);
         wait_until("the tools and the account", || {
-            let r = browser(core, cookie, "GET", "/api/services", None);
-            assert_eq!(r.status, 200, "{}", r.body);
-            let all = r.json();
-            let mut services = all["services"].as_array().unwrap().iter();
-            let now = services.find(|s| s["id"] == id).unwrap();
-            now["listedAt"].is_i64() && now["account"].is_string()
+            let services = services(core, cookie);
+            let mut accounts = services
+                .iter()
+                .flat_map(|s| s["accounts"].as_array().unwrap());
+            let now = accounts.find(|now| now["id"] == account).unwrap();
+            now["listedAt"].is_i64() && now["signedInAs"].is_string()
         });
     }
 
@@ -352,6 +356,18 @@ impl Drop for FakeService {
 
 pub fn requests(fake: &FakeService) -> usize {
     fake.state().seen.len()
+}
+
+fn services(core: &Client, cookie: &str) -> Vec<Value> {
+    let r = browser(core, cookie, "GET", "/api/services", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["services"].as_array().unwrap().clone()
+}
+
+pub fn first_account(core: &Client, cookie: &str, service: &str) -> String {
+    let services = services(core, cookie);
+    let service = services.iter().find(|s| s["id"] == service).unwrap();
+    service["accounts"][0]["id"].as_str().unwrap().to_string()
 }
 
 pub fn state_of(url: &str) -> String {

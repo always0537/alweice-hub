@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hub_live::tool::ServiceSwitches;
 use serde::Serialize;
 
 use crate::app::ServiceApp;
 use crate::names::{Unusable, named};
+use crate::service::Service;
 use crate::services::{Services, Slot, lock};
 use crate::settings::{Known, Setting};
 
@@ -18,39 +20,49 @@ pub enum ServiceState {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ServiceStatus {
+pub struct AccountStatus {
     pub id: String,
     pub name: String,
     pub about: String,
-    pub sign_in_hint: Option<String>,
+    pub starts_on: bool,
     pub app: Option<ServiceApp>,
     pub state: ServiceState,
     pub problem: Option<String>,
-    pub account: Option<String>,
+    pub signed_in_as: Option<String>,
     pub sites: Vec<String>,
     pub listed_at: Option<i64>,
     pub list_problem: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceView {
+    id: String,
+    name: String,
+    about: String,
+    sign_in_hint: Option<String>,
+    can_add: bool,
+    accounts: Vec<AccountView>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AccountView {
     #[serde(flatten)]
-    status: ServiceStatus,
+    status: AccountStatus,
     tools: Vec<ToolView>,
     switches: BTreeMap<String, SwitchesView>,
 }
 
 #[derive(Debug, Serialize)]
 struct SwitchesView {
-    off: Vec<String>,
+    agents: BTreeMap<String, bool>,
     projects: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
-impl SwitchesView {
-    fn of(switches: &ServiceSwitches) -> SwitchesView {
-        let off = switches.agents.iter().filter(|(_, on)| !**on);
+impl From<&ServiceSwitches> for SwitchesView {
+    fn from(switches: &ServiceSwitches) -> SwitchesView {
         SwitchesView {
-            off: off.map(|(agent, _)| agent.clone()).collect(),
+            agents: switches.agents.clone(),
             projects: switches.projects.clone(),
         }
     }
@@ -67,21 +79,42 @@ struct ToolView {
     unusable: Option<Unusable>,
 }
 
+impl ServiceView {
+    fn of(accounts: &[Arc<Slot>]) -> ServiceView {
+        let was_signed_in = |slot: &Arc<Slot>| lock(&slot.known).account.signed_in_once;
+        let Service {
+            id,
+            name,
+            about,
+            sign_in_hint,
+            ..
+        } = accounts[0].service.clone();
+        ServiceView {
+            id,
+            name,
+            about,
+            sign_in_hint,
+            can_add: accounts.iter().any(was_signed_in),
+            accounts: accounts.iter().map(|slot| slot.view()).collect(),
+        }
+    }
+}
+
 impl Services {
     pub(crate) fn views(&self) -> Vec<ServiceView> {
-        self.first_slots().iter().map(|slot| slot.view()).collect()
+        let slots = self.slots();
+        let services = slots.chunk_by(|a, b| a.service.id == b.service.id);
+        services.map(ServiceView::of).collect()
     }
 
-    pub fn status(&self) -> Vec<ServiceStatus> {
-        self.first_slots()
-            .iter()
-            .map(|slot| slot.status(&lock(&slot.known)))
-            .collect()
+    pub fn status(&self) -> Vec<AccountStatus> {
+        let slots = self.slots().into_iter();
+        slots.map(|slot| slot.status(&lock(&slot.known))).collect()
     }
 }
 
 impl Slot {
-    pub(crate) fn view(&self) -> ServiceView {
+    pub(crate) fn view(&self) -> AccountView {
         let known = lock(&self.known);
         let tools = named(self.service.agent_prefix(), known.list()).into_iter();
         let tools = tools.map(|tool| ToolView {
@@ -93,37 +126,37 @@ impl Slot {
             unusable: tool.unusable,
         });
         let switches = known.switches.iter();
-        let switches = switches.map(|(machine, set)| (machine.clone(), SwitchesView::of(set)));
-        ServiceView {
+        let switches = switches.map(|(machine, set)| (machine.clone(), set.into()));
+        AccountView {
             tools: tools.collect(),
             switches: switches.collect(),
             status: self.status(&known),
         }
     }
 
-    fn status(&self, known: &Known) -> ServiceStatus {
+    fn status(&self, known: &Known) -> AccountStatus {
         let state = match &known.sign_in {
             None => ServiceState::Off,
             Some(_) if known.is_connected() => ServiceState::Connected,
             Some(_) => ServiceState::SignInAgain,
         };
-        let service = &self.service;
-        let mut status = ServiceStatus {
-            id: service.id.clone(),
-            name: service.name.clone(),
-            about: service.about.clone(),
-            sign_in_hint: service.sign_in_hint.clone(),
+        let account = known.account.clone();
+        let mut status = AccountStatus {
+            id: account.id,
+            name: account.name,
+            about: account.about,
+            starts_on: account.starts_on,
             app: self.app(known),
             state,
             problem: None,
-            account: None,
+            signed_in_as: None,
             sites: Vec::new(),
             listed_at: None,
             list_problem: None,
         };
         if let Some(sign_in) = known.sign_in.clone() {
             status.problem = sign_in.problem;
-            status.account = sign_in.signed_in_as;
+            status.signed_in_as = sign_in.signed_in_as;
             status.sites = sign_in.sites.unwrap_or_default();
             status.listed_at = sign_in.listed_at;
             status.list_problem = sign_in.list_problem;

@@ -6,6 +6,7 @@ import { useNow } from '../../now'
 import type { HubAgent } from '../../plugins'
 import { viewAgents } from '../../serviceAgents'
 import {
+  type Account,
   browser,
   connectService,
   disconnectService,
@@ -21,8 +22,9 @@ import ServiceName from './ServiceName.vue'
 import ServiceTools from './ServiceTools.vue'
 import SwitchGrid from './SwitchGrid.vue'
 
-const { service, machine, agents, open } = defineProps<{
+const { service, account, machine, agents, open } = defineProps<{
   service: Service
+  account: Account
   machine: MachineId
   agents: HubAgent[]
   open: boolean
@@ -33,21 +35,21 @@ const rowEl = useTemplateRef<HTMLElement>('row')
 useKeptFocus(rowEl)
 
 const now = useNow(30_000)
-const isConnected = computed(() => service.state === 'connected')
+const isConnected = computed(() => account.state === 'connected')
 const button = computed(() => {
   if (isConnected.value) return texts.disconnectService
-  return service.state === 'off' ? texts.connectService : texts.signInAgain
+  return account.state === 'off' ? texts.connectService : texts.signInAgain
 })
-const isSigningIn = computed(() => servicesState.signingIn?.service === service.id)
-const error = computed(() => problemOf(service.id, machine, null))
+const isSigningIn = computed(() => servicesState.signingIn?.account === account.id)
+const error = computed(() => problemOf(account.id, machine, null))
 const switches = computed(() =>
-  service.state === 'off' ? [] : viewAgents(service, machine, agents),
+  account.state === 'off' ? [] : viewAgents(account, machine, agents),
 )
 // A service that refuses the address does not send the browser back: said before Connect.
 const origin = browser.origin()
 const isLocal = ['localhost', '127.0.0.1'].includes(new URL(origin).hostname)
 
-const app = computed(() => (isConnected.value ? null : service.app))
+const app = computed(() => (isConnected.value ? null : account.app))
 const typedClientId = ref<string | null>(null)
 const clientId = computed({
   get: () => typedClientId.value ?? app.value?.clientId ?? '',
@@ -69,31 +71,31 @@ const secretInput = useId()
 const appHint = useId()
 
 function press() {
-  if (isConnected.value) void disconnectService(service.id)
+  if (isConnected.value) void disconnectService(account.id)
   else if (app.value) connectWithApp()
-  else void connectService(service.id)
+  else void connectService(account.id)
 }
 
 function connectWithApp() {
   const sent = typedSecret.value
   const entered = { clientId: clientId.value.trim(), clientSecret: sent.trim() || undefined }
-  void connectService(service.id, entered, () => {
+  void connectService(account.id, entered, () => {
     if (typedSecret.value === sent) typedSecret.value = ''
   })
 }
 
 const turn = (agent: string, on: boolean) =>
-  void setSwitch(service.id, { machine, agent }, on)
+  void setSwitch(account.id, { machine, agent }, on)
 
 const listProblem = computed(() => {
-  const { listProblem: why, listedAt } = service
+  const { listProblem: why, listedAt } = account
   if (why === null) return null
   return texts.couldntUpdateTools(why, listedAt === null ? null : ago(listedAt, now.value))
 })
 const toolsId = useId()
 const groups = computed(() => [
-  { id: 'read' as const, tools: service.tools.filter((t) => t.readOnly) },
-  { id: 'write' as const, tools: service.tools.filter((t) => !t.readOnly) },
+  { id: 'read' as const, tools: account.tools.filter((t) => t.readOnly) },
+  { id: 'write' as const, tools: account.tools.filter((t) => !t.readOnly) },
 ])
 </script>
 
@@ -109,7 +111,7 @@ const groups = computed(() => [
       class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2"
       :class="switches.length > 0 && '@min-[640px]:grid-cols-[minmax(0,1fr)_auto_160px] @min-[640px]:gap-x-2.5'"
     >
-      <ServiceName class="col-start-1 row-start-1" :service="service" />
+      <ServiceName class="col-start-1 row-start-1" :service="service" :account="account" />
       <SwitchGrid
         v-if="switches.length > 0"
         class="col-span-2 row-start-2 @min-[640px]:col-span-1 @min-[640px]:col-start-2 @min-[640px]:row-start-1"
@@ -121,7 +123,7 @@ const groups = computed(() => [
       <div class="col-start-2 row-start-1 flex justify-end @min-[640px]:-col-end-1 @min-[640px]:col-start-auto">
         <Btn
           size="sm"
-          :disabled="isSigningIn || lacksApp || servicesState.busy.has(service.id)"
+          :disabled="isSigningIn || lacksApp || servicesState.busy.has(account.id)"
           data-test="service-button"
           @click="press"
         >
@@ -184,11 +186,11 @@ const groups = computed(() => [
       {{ texts.signingInToService }}
     </p>
     <p
-      v-if="service.problem !== null"
+      v-if="account.problem !== null"
       class="text-xs break-words text-error"
       data-test="service-problem"
     >
-      {{ service.problem }}
+      {{ account.problem }}
     </p>
     <p
       v-if="error !== null"
@@ -205,7 +207,7 @@ const groups = computed(() => [
     >
       {{ listProblem }}
     </p>
-    <template v-if="service.tools.length > 0">
+    <template v-if="account.tools.length > 0">
       <Btn
         class="self-start"
         size="sm"
@@ -214,7 +216,7 @@ const groups = computed(() => [
         data-test="service-tools-button"
         @click="emit('toggle')"
       >
-        {{ texts.serviceTools(service.tools.length) }}
+        {{ texts.serviceTools(account.tools.length) }}
       </Btn>
       <div
         v-if="open"
@@ -223,7 +225,7 @@ const groups = computed(() => [
         data-test="service-tools"
       >
         <template v-for="{ id, tools } in groups" :key="id">
-          <ServiceTools v-if="tools.length > 0" :service="service.id" :group="id" :tools="tools" />
+          <ServiceTools v-if="tools.length > 0" :account="account.id" :group="id" :tools="tools" />
         </template>
       </div>
     </template>

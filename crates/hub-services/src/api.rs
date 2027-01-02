@@ -25,12 +25,12 @@ use crate::sign_in::Returned;
 
 const SERVICES_PATH: &str = "/api/services";
 const REFRESH_PATH: &str = "/api/services/refresh";
-const TOOLS_PATH: &str = "/api/services/{id}/tools";
-const SWITCHES_PATH: &str = "/api/services/{id}/switches";
-const APP_PATH: &str = "/api/services/{id}/app";
-const CONNECT_PATH: &str = "/api/services/{id}/connect";
+const TOOLS_PATH: &str = "/api/services/accounts/{id}/tools";
+const SWITCHES_PATH: &str = "/api/services/accounts/{id}/switches";
+const APP_PATH: &str = "/api/services/accounts/{id}/app";
+const CONNECT_PATH: &str = "/api/services/accounts/{id}/connect";
 const CALLBACK_PATH: &str = "/api/services/callback";
-const SIGN_IN_PATH: &str = "/api/services/{id}/sign-in";
+const SIGN_IN_PATH: &str = "/api/services/accounts/{id}/sign-in";
 
 const ID_CHARS: usize = 4096;
 
@@ -52,7 +52,7 @@ fn asked(
     id: &str,
 ) -> Result<(String, Arc<Slot>), Response> {
     let id_hash = browser_sign_in(auth)?;
-    match state.services.first_slot(id) {
+    match state.services.slot(id) {
         Some(slot) => Ok((id_hash, slot)),
         None => Err(ApiError::not_found().into_response()),
     }
@@ -278,7 +278,7 @@ async fn callback(
     let service = &slot.service;
     let finished = services.finish(&slot, pending, issuer.as_deref(), returned);
     match finished.await {
-        Ok(()) => Json(json!({ "service": service.id })).into_response(),
+        Ok(()) => Json(json!({ "service": service.id, "account": slot.id })).into_response(),
         Err(e) => refusal(services, &service.name, e),
     }
 }

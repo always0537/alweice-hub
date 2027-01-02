@@ -10,7 +10,9 @@ use hub_base::testing::PartCore;
 use crate::{Deps, Hooks, ServicesState, assemble, rules};
 
 pub use fake_mcp::{Call, tool};
-pub use fake_service::{FakeService, Held, Part, Reply, Seen, Step, requests, state_of};
+pub use fake_service::{
+    FakeService, Held, Part, Reply, Seen, Step, first_account, requests, state_of,
+};
 
 pub fn migrations() -> Vec<Migration> {
     [hub_base::store::MIGRATIONS, crate::MIGRATIONS].concat()
