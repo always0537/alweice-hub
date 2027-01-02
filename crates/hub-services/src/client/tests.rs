@@ -38,9 +38,14 @@ fn signed_in(hooks: Hooks) -> (Core, String, FakeService) {
     (core, cookie, fake)
 }
 
+fn account(core: &Core) -> String {
+    core.state().services.first_account("jira").unwrap()
+}
+
 fn call(core: &Core) -> Result<McpResult, ServiceError> {
     let services = &core.state().services;
-    core.rt.block_on(services.call("jira", "x", json!({})))
+    core.rt
+        .block_on(services.call(&account(core), "x", json!({})))
 }
 
 fn state(core: &Core) -> ServiceState {
@@ -54,12 +59,18 @@ fn sign_out(core: &Client, cookie: &str) {
 }
 
 fn send(core: &Core, body: Option<Value>) -> Result<Value, ServiceError> {
-    core.rt
-        .block_on(core.state().services.send("jira", PULLS, body))
+    let services = &core.state().services;
+    core.rt.block_on(services.send(&account(core), PULLS, body))
 }
 
 fn number(core: &Core) -> Option<u64> {
-    core.state().services.sign_in_number("jira")
+    let sign_ins = core.state().services.sign_ins("jira");
+    assert!(
+        sign_ins
+            .iter()
+            .all(|sign_in| sign_in.id == account(core) && sign_in.name.is_none())
+    );
+    sign_ins.first().map(|sign_in| sign_in.number)
 }
 
 fn refusal(status: u16) -> Result<Value, ServiceError> {
@@ -333,7 +344,8 @@ fn an_answer_that_never_comes() {
         one.in_paused_time(Hooks::default(), async |services| {
             let held = one.fake.hold(step);
             let limit = services.0.limits.call;
-            let call = async move { services.call("jira", "x", json!({})).await };
+            let account = services.first_account("jira").unwrap();
+            let call = async move { services.call(&account, "x", json!({})).await };
             let call = tokio::spawn(call);
             let _held = reached(held).await;
             tokio::time::advance(limit).await;
@@ -421,7 +433,8 @@ fn one_limit_for_everything() {
         let limit = services.0.limits.call;
         let steps = [Step::Renew, Step::Initialize, Step::Call];
         let [renew, initialize, never] = steps.map(|step| one.fake.hold(step));
-        let call = async move { services.call("jira", "x", json!({})).await };
+        let account = services.first_account("jira").unwrap();
+        let call = async move { services.call(&account, "x", json!({})).await };
         let call = tokio::spawn(call);
         for held in [renew, initialize] {
             let held = reached(held).await;

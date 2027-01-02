@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -10,13 +11,13 @@ use hub_agent::session::{self, PluginSwitches, Variables};
 use hub_base::log::Log;
 use hub_folders::Folders;
 use hub_live::still_working::StillWorking;
-use hub_live::tool::{Approved, Asker, Called, Decision, GivenService, Place, ToolDef, ToolSource};
+use hub_live::tool::{Approved, Asker, Called, Decision, GivenAccount, Place, ToolDef, ToolSource};
 use hub_machines::self_update::SessionsForUpdate;
 use hub_machines::service_tools::{ServiceCalls, ServiceTools};
 use hub_pulls::CallError;
 use hub_schedules::FoldersHere;
 use hub_schedules::scripts::AgentVariables;
-use hub_services::{ServiceError, Services};
+use hub_services::{ServiceError, Services, SignedInAccount};
 use hub_sessions::LaunchPlugins;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -353,8 +354,13 @@ pub(crate) struct ServicesForMachines(pub Services);
 
 #[async_trait]
 impl ServiceCalls for ServicesForMachines {
-    fn tools(&self, machine: &str) -> Vec<GivenService> {
-        self.0.given(machine)
+    fn tools(&self, machine: &str) -> Vec<GivenAccount> {
+        let mut given = self.0.given(machine);
+        let is_first = |given: &GivenAccount| {
+            self.0.first_account(&given.service).as_ref() == Some(&given.account.id)
+        };
+        given.retain(is_first);
+        given
     }
 
     async fn call(
@@ -382,6 +388,13 @@ impl ServiceCalls for ServicesForMachines {
 
 pub(crate) struct ServicesForPulls(pub Services);
 
+impl ServicesForPulls {
+    fn account(&self, service: &str) -> Result<String, CallError> {
+        let account = self.0.first_account(service);
+        account.ok_or(CallError::NotConnected)
+    }
+}
+
 fn call_error(error: ServiceError) -> CallError {
     match error {
         ServiceError::NotConnected | ServiceError::SignInAgain => CallError::NotConnected,
@@ -391,14 +404,25 @@ fn call_error(error: ServiceError) -> CallError {
     }
 }
 
+fn number_among_all(sign_in: &SignedInAccount) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&sign_in.id, sign_in.number).hash(&mut hasher);
+    hasher.finish()
+}
+
 #[async_trait]
 impl hub_pulls::ServiceCalls for ServicesForPulls {
     fn sign_in(&self, service: &str) -> Option<u64> {
-        self.0.sign_in_number(service)
+        let account = self.0.first_account(service)?;
+        let mut sign_ins = self.0.sign_ins(service).into_iter();
+        let sign_in = sign_ins.find(|sign_in| sign_in.id == account)?;
+        Some(number_among_all(&sign_in))
     }
 
     async fn call(&self, service: &str, tool: &str, args: Value) -> Result<Value, CallError> {
-        let result = self.0.call(service, tool, args).await.map_err(call_error)?;
+        let account = self.account(service)?;
+        let result = self.0.call(&account, tool, args).await;
+        let result = result.map_err(call_error)?;
         Ok(json!({ "content": result.content, "isError": result.is_error }))
     }
 
@@ -408,7 +432,9 @@ impl hub_pulls::ServiceCalls for ServicesForPulls {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, CallError> {
-        self.0.send(service, path, body).await.map_err(call_error)
+        let account = self.account(service)?;
+        let answer = self.0.send(&account, path, body).await;
+        answer.map_err(call_error)
     }
 
     fn changed(&self) -> watch::Receiver<u64> {

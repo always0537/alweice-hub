@@ -25,7 +25,8 @@ fn with_each_setting() -> (TestCore, String, FakeService) {
 
 fn set(core: &TestCore, tools: &[(&str, Setting)]) {
     let set = tools.iter().map(|(tool, to)| (tool.to_string(), *to));
-    let set = core.state().services.set_tools("jira", set.collect());
+    let account = account(core);
+    let set = core.state().services.set_tools(&account, set.collect());
     core.rt.block_on(set).unwrap();
 }
 

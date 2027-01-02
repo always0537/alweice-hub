@@ -37,7 +37,23 @@ pub(crate) struct ServiceView {
     #[serde(flatten)]
     status: ServiceStatus,
     tools: Vec<ToolView>,
-    switches: BTreeMap<String, ServiceSwitches>,
+    switches: BTreeMap<String, SwitchesView>,
+}
+
+#[derive(Debug, Serialize)]
+struct SwitchesView {
+    off: Vec<String>,
+    projects: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
+impl SwitchesView {
+    fn of(switches: &ServiceSwitches) -> SwitchesView {
+        let off = switches.agents.iter().filter(|(_, on)| !**on);
+        SwitchesView {
+            off: off.map(|(agent, _)| agent.clone()).collect(),
+            projects: switches.projects.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -76,9 +92,11 @@ impl Slot {
             setting: known.setting(tool.own_name),
             unusable: tool.unusable,
         });
+        let switches = known.switches.iter();
+        let switches = switches.map(|(machine, set)| (machine.clone(), SwitchesView::of(set)));
         ServiceView {
             tools: tools.collect(),
-            switches: known.switches.clone(),
+            switches: switches.collect(),
             status: self.status(&known),
         }
     }

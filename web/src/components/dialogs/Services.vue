@@ -22,7 +22,7 @@ onMounted(refreshServices)
 const rootEl = useTemplateRef<HTMLElement>('root')
 useKeptFocus(rootEl)
 
-const support = computed(() => pluginsSupport(ui.machine, 'service-tools'))
+const support = computed(() => pluginsSupport(ui.machine, 'service-accounts'))
 const { state, retry } = useServiceAgents(() => (support.value === 'ok' ? ui.machine : null))
 const agents = computed(() => state.list?.agents ?? [])
 const projects = computed(() => state.list?.projects ?? [])

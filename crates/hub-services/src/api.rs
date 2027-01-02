@@ -95,7 +95,7 @@ async fn set_tools(
         Ok(set) => set,
         Err(e) => return e.into_response(),
     };
-    let done = state.services.set_tools(&id, set).await;
+    let done = state.services.set_tools(&slot.id, set).await;
     now_set(&state.services, &slot, done)
 }
 
@@ -103,7 +103,7 @@ fn now_set(services: &Services, slot: &Slot, done: Result<(), NotSet>) -> Respon
     let name = &slot.service.name;
     let refused = match done {
         Ok(()) => return Json(slot.view()).into_response(),
-        Err(NotSet::NoService) => ApiError::not_found(),
+        Err(NotSet::NoAccount) => ApiError::not_found(),
         Err(NotSet::NoTool(tool)) => {
             ApiError::bad_request(format!("{name} has no tool \"{tool}\"."))
         }
@@ -143,7 +143,7 @@ async fn set_switch(
         Ok(read) => read,
         Err(e) => return e.into_response(),
     };
-    let done = state.services.set_switch(&id, machine, switch).await;
+    let done = state.services.set_switch(&slot.id, machine, switch).await;
     now_set(&state.services, &slot, done)
 }
 

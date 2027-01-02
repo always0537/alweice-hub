@@ -26,6 +26,7 @@ use hub_base::paths::{Forward, PathRule};
 use hub_base::store::Migration;
 use hub_base::{Part, PartEnv};
 
+pub use accounts::SignedInAccount;
 pub use app::ServiceApp;
 pub use errors::{Reason, ServiceError};
 pub use hooks::Hooks;

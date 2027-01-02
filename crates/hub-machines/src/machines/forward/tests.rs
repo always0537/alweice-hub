@@ -694,7 +694,7 @@ async fn nothing_is_sent_when_it_is_of_no_use() {
     let (f, remote) = answering_lists(taken).await;
     let calls = FakeCalls::giving(a_service());
     f.state.services.set_calls(Arc::new(calls));
-    let older = ["files", "request-replies"];
+    let older = ["files", "request-replies", "service-tools"];
     f.h.machines.set_features_for_test(&m1(), &older);
     assert_eq!(asked_by_each_start(&f, &remote).await, without_a_list());
 }

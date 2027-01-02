@@ -72,9 +72,8 @@ pub fn unlock(c: &Client, cookie: &str) {
 
 pub fn kept_refresh_token(c: &TestCore) -> Option<String> {
     let sql = "SELECT refresh_token FROM service_sign_ins WHERE account_id = ?1";
-    let account = c.state().services.first_account("jira");
     c.db()
-        .query_row(sql, [account], |r| r.get(0))
+        .query_row(sql, [account(c)], |r| r.get(0))
         .ok()
         .flatten()
 }
@@ -83,12 +82,16 @@ pub fn core_log(c: &TestCore) -> String {
     std::fs::read_to_string(c.data_dir().join("logs/core.log")).unwrap_or_default()
 }
 
+pub fn account(c: &TestCore) -> String {
+    c.state().services.first_account("jira").unwrap()
+}
+
 pub fn call(c: &TestCore, tool: &str, args: Value) -> Result<McpResult, ServiceError> {
-    c.rt.block_on(c.state().services.call("jira", tool, args))
+    c.rt.block_on(c.state().services.call(&account(c), tool, args))
 }
 
 pub fn read_tools(c: &TestCore) -> Result<Vec<Value>, ServiceError> {
-    c.rt.block_on(c.state().services.read_tools("jira"))
+    c.rt.block_on(c.state().services.read_tools(&account(c)))
 }
 
 pub fn status(c: &TestCore) -> ServiceStatus {

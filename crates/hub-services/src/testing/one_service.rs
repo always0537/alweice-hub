@@ -15,6 +15,7 @@ use crate::services::{Services, Slot, lock};
 use crate::settings::NotSet;
 use crate::sign_in::Returned;
 use crate::status::{ServiceState, ServiceStatus};
+use crate::store;
 use crate::{Hooks, ServicesState};
 
 pub(crate) const CLIENT_SECRET: &str = "fake+secret/1&2=3";
@@ -144,12 +145,21 @@ impl OneService {
         self.wait_until_listed(&self.slot());
     }
 
+    pub(crate) fn add_account(&mut self, service: &str, name: &str) -> Arc<Slot> {
+        let account = store::add_account(&self.core.db(), service, name, "", false).unwrap();
+        self.core.restart();
+        self.services().slot(&account.id).unwrap()
+    }
+
     pub(crate) fn sign_in_to(&self, id: &str, fake: &FakeService) {
-        let slot = self.services().first_slot(id).unwrap();
-        let url = self.connect_to(&slot, ORIGIN).unwrap();
+        self.sign_in_slot(&self.services().first_slot(id).unwrap(), fake);
+    }
+
+    pub(crate) fn sign_in_slot(&self, slot: &Slot, fake: &FakeService) {
+        let url = self.connect_to(slot, ORIGIN).unwrap();
         let code = Returned::Code(Secret(fake.authorize(&url)));
         self.come_back_with(&url, None, code).unwrap();
-        self.wait_until_listed(&slot);
+        self.wait_until_listed(slot);
     }
 
     fn wait_until_listed(&self, slot: &Slot) {
@@ -175,18 +185,21 @@ impl OneService {
 
     pub(crate) fn call_with(&self, tool: &str, args: Value) -> Result<McpResult, ServiceError> {
         let services = self.services();
-        self.core.rt.block_on(services.call("jira", tool, args))
+        self.core
+            .rt
+            .block_on(services.call(&self.slot().id, tool, args))
     }
 
     pub(crate) fn call_apart(&self) -> JoinHandle<Result<McpResult, ServiceError>> {
         let services = self.services();
-        let call = async move { services.call("jira", "x", json!({})).await };
+        let account = self.slot().id.clone();
+        let call = async move { services.call(&account, "x", json!({})).await };
         self.core.rt.spawn(call)
     }
 
     pub(crate) fn read_tools(&self) -> Result<Vec<Value>, ServiceError> {
         let services = self.services();
-        self.core.rt.block_on(services.read_tools("jira"))
+        self.core.rt.block_on(services.read_tools(&self.slot().id))
     }
 
     pub(crate) fn status(&self) -> ServiceStatus {

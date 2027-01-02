@@ -6,6 +6,7 @@ use hub_base::clock::ManualClock;
 use hub_base::paths::PathRules;
 use hub_base::testing::askpass_exe;
 use hub_base::{AuthState, BaseHooks, CoreConfig, PartEnv};
+use serde_json::json;
 
 use super::*;
 use crate::machines::tests::{Harness, harness, row};
@@ -93,11 +94,15 @@ async fn stop(state: &MachinesState, body: &'static str) {
     assert!(state.stop_requested.borrow().is_some());
 }
 
-pub(crate) fn a_service() -> Vec<GivenService> {
-    let service = serde_json::json!({
+pub(crate) fn a_service() -> Vec<GivenAccount> {
+    let service = json!({
+        "service": "tracker",
+        "serviceName": "Tracker",
+        "account": {"id": "4f0c", "name": "work"},
+        "about": "The one of the company",
         "tools": [{"service": "tracker", "name": "find", "title": null, "description": "Finds issues",
                    "inputSchema": {"type": "object"}, "annotations": null}],
-        "switches": {"off": ["01AGENT"], "projects": {}},
+        "switches": {"startsOn": true, "agents": {"01AGENT": false}, "projects": {}},
     });
     vec![serde_json::from_value(service).unwrap()]
 }
@@ -164,6 +169,22 @@ fn a_write_that_gets_the_database_too_late_keeps_nothing() {
 }
 
 #[test]
+fn an_account_as_json() {
+    let account = json!({
+        "service": "jira",
+        "serviceName": "Jira",
+        "account": { "id": "4f0c", "name": "work" },
+        "about": "The one of the company",
+        "tools": [{ "service": "Jira", "name": "jira_read", "title": null, "description": "",
+            "inputSchema": { "type": "object" }, "annotations": null }],
+        "switches": { "startsOn": false, "agents": { "01AGENT": true }, "projects": {} },
+    });
+    let given: GivenAccount = serde_json::from_value(account.clone()).unwrap();
+    assert_eq!(given.account.name, "work");
+    assert_eq!(serde_json::to_value(&given).unwrap(), account);
+}
+
+#[test]
 fn a_session_of_another_hub_gets_none() {
     let dir = tempfile::tempdir().unwrap();
     let log = Log::new(dir.path());
@@ -181,7 +202,7 @@ fn a_session_of_another_hub_gets_none() {
 }
 
 pub(crate) struct FakeCalls {
-    tools: Vec<GivenService>,
+    tools: Vec<GivenAccount>,
     answer: Called,
 }
 
@@ -191,7 +212,7 @@ impl FakeCalls {
         FakeCalls { tools, answer }
     }
 
-    pub(crate) fn giving(tools: Vec<GivenService>) -> FakeCalls {
+    pub(crate) fn giving(tools: Vec<GivenAccount>) -> FakeCalls {
         let answer = Called::Ask;
         FakeCalls { tools, answer }
     }
@@ -199,7 +220,7 @@ impl FakeCalls {
 
 #[async_trait::async_trait]
 impl ServiceCalls for FakeCalls {
-    fn tools(&self, machine: &str) -> Vec<GivenService> {
+    fn tools(&self, machine: &str) -> Vec<GivenAccount> {
         assert_eq!(machine, "m1");
         self.tools.clone()
     }
@@ -279,7 +300,7 @@ async fn taking_a_list() {
     }
     let path = format!("{LISTS_PATH}/{number}");
     let limit = PathRules::new(crate::rules()).limit_of_request(&path);
-    assert_eq!(limit, 1024 * 1024);
+    assert_eq!(limit, 16 * 1024 * 1024);
     is_only_for_this_hub(&path);
 }
 

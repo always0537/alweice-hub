@@ -32,7 +32,33 @@ pub(crate) fn kept(c: &Connection, services: Vec<Service>) -> rusqlite::Result<V
     Ok(slots)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedInAccount {
+    pub id: String,
+    pub name: Option<String>,
+    pub number: u64,
+}
+
 impl Services {
+    pub(crate) fn slot(&self, account: &str) -> Option<Arc<Slot>> {
+        self.slots().into_iter().find(|slot| slot.id == account)
+    }
+
+    pub fn sign_ins(&self, service: &str) -> Vec<SignedInAccount> {
+        let mut slots = self.slots();
+        slots.retain(|slot| slot.service.id == service);
+        let has_several = slots.len() > 1;
+        let signed_in = |slot: &Arc<Slot>| {
+            let permit = self.permit(slot).ok()?;
+            Some(SignedInAccount {
+                id: slot.id.clone(),
+                name: has_several.then(|| lock(&slot.known).account.name.clone()),
+                number: permit.sign_in,
+            })
+        };
+        slots.iter().filter_map(signed_in).collect()
+    }
+
     pub(crate) fn slots(&self) -> Vec<Arc<Slot>> {
         lock(&self.0.slots).clone()
     }

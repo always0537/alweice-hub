@@ -55,7 +55,7 @@ async fn a_worktree_starts_with_the_switches_of_its_project() {
     let kinds = BTreeMap::from([(here.kind.clone(), false)]);
     let switches = ServiceSwitches {
         projects: BTreeMap::from([(here.project.clone().unwrap(), kinds)]),
-        ..ServiceSwitches::default()
+        ..ServiceSwitches::starting(true)
     };
     for (cwd, is_on) in [(&main, false), (&linked, false), (&outside, true)] {
         assert_eq!(switches.is_on(&place(cwd).await), is_on, "{cwd:?}");

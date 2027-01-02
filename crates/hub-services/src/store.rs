@@ -162,26 +162,30 @@ pub(crate) fn known(c: &Connection, account: Account) -> rusqlite::Result<Known>
         app: app(c, id)?,
         settings: settings.collect::<rusqlite::Result<_>>()?,
         allowed: allowed.collect::<rusqlite::Result<_>>()?,
-        switches: switches(c, id)?,
+        switches: switches(c, &account)?,
         account,
     })
 }
 
-fn switches(c: &Connection, account: &str) -> rusqlite::Result<BTreeMap<String, ServiceSwitches>> {
+fn switches(
+    c: &Connection,
+    account: &Account,
+) -> rusqlite::Result<BTreeMap<String, ServiceSwitches>> {
+    let none = || ServiceSwitches::starting(account.starts_on);
     let mut switches = BTreeMap::<String, ServiceSwitches>::new();
     let mut agents =
-        c.prepare("SELECT machine, agent FROM service_agents WHERE account_id = ?1")?;
-    let mut rows = agents.query([account])?;
+        c.prepare("SELECT machine, agent, is_on FROM service_agents WHERE account_id = ?1")?;
+    let mut rows = agents.query([&account.id])?;
     while let Some(r) = rows.next()? {
-        let on_machine = switches.entry(r.get(0)?).or_default();
-        on_machine.off.insert(r.get(1)?);
+        let on_machine = switches.entry(r.get(0)?).or_insert_with(none);
+        on_machine.agents.insert(r.get(1)?, r.get(2)?);
     }
     let mut projects = c.prepare(
         "SELECT machine, project, kind, is_on FROM service_projects WHERE account_id = ?1",
     )?;
-    let mut rows = projects.query([account])?;
+    let mut rows = projects.query([&account.id])?;
     while let Some(r) = rows.next()? {
-        let on_machine = switches.entry(r.get(0)?).or_default();
+        let on_machine = switches.entry(r.get(0)?).or_insert_with(none);
         let kinds = on_machine.projects.entry(r.get(1)?).or_default();
         kinds.insert(r.get(2)?, r.get(3)?);
     }
@@ -288,15 +292,17 @@ pub(crate) fn save_switch(
     account: &str,
     machine: &str,
     switch: &Switch,
+    starts_on: bool,
 ) -> rusqlite::Result<()> {
     match switch {
-        Switch::Agent { agent, on: true } => c.execute(
+        Switch::Agent { agent, on } if *on == starts_on => c.execute(
             "DELETE FROM service_agents WHERE account_id = ?1 AND machine = ?2 AND agent = ?3",
             [account, machine, agent],
         )?,
-        Switch::Agent { agent, on: false } => c.execute(
-            "INSERT OR IGNORE INTO service_agents (account_id, machine, agent) VALUES (?1, ?2, ?3)",
-            [account, machine, agent],
+        Switch::Agent { agent, on } => c.execute(
+            "INSERT OR REPLACE INTO service_agents (account_id, machine, agent, is_on)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![account, machine, agent, on],
         )?,
         Switch::Project {
             project,

@@ -9,6 +9,7 @@ const HOST: &str = "127.0.0.1:7801";
 
 const K64: usize = 65_536;
 const M1: usize = 1_048_576;
+const M16: usize = 16_777_216;
 
 const PICTURE_PAGE: &str = "sandbox allow-scripts; \
      default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
@@ -125,14 +126,14 @@ fn path_rules_match_the_rules_before_hub_base() {
         ),
         (
             "/api/service-tools",
-            (M1, K64),
+            (M16, K64),
             (false, false),
             Refused,
             None,
         ),
         (
             "/api/service-tools/t1",
-            (M1, K64),
+            (M16, K64),
             (false, false),
             Refused,
             None,

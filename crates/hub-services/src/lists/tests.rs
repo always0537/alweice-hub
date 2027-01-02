@@ -220,7 +220,7 @@ fn another_account_starts_clean() {
             let set = [(tool.to_string(), setting)].into();
             one.core
                 .rt
-                .block_on(services.set_tools("jira", set))
+                .block_on(services.set_tools(&one.slot().id, set))
                 .unwrap();
         };
         set("getJiraIssue", Setting::Ask);

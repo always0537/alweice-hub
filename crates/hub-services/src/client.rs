@@ -19,8 +19,8 @@ pub(crate) struct Connection {
     session: Option<String>,
 }
 
-struct Permit {
-    sign_in: u64,
+pub(crate) struct Permit {
+    pub(crate) sign_in: u64,
     access: Secret,
     ends_soon: bool,
     renewable: bool,
@@ -121,11 +121,11 @@ impl Effect {
 impl Services {
     pub async fn call(
         &self,
-        service: &str,
+        account: &str,
         tool: &str,
         args: Value,
     ) -> Result<McpResult, ServiceError> {
-        let slot = self.first_slot(service).ok_or(ServiceError::NotConnected)?;
+        let slot = self.slot(account).ok_or(ServiceError::NotConnected)?;
         let deadline = Instant::now() + self.0.limits.call;
         self.call_by(&slot, tool, args, deadline).await
     }
@@ -150,11 +150,11 @@ impl Services {
 
     pub async fn send(
         &self,
-        service: &str,
+        account: &str,
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, ServiceError> {
-        let slot = self.first_slot(service).ok_or(ServiceError::NotConnected)?;
+        let slot = self.slot(account).ok_or(ServiceError::NotConnected)?;
         let Some(api) = &slot.service.api else {
             let said = "The Hub knows no API of it.".to_string();
             return Err(ServiceError::Refused { status: None, said });
@@ -191,8 +191,8 @@ impl Services {
         }
     }
 
-    pub async fn read_tools(&self, service: &str) -> Result<Vec<Value>, ServiceError> {
-        let slot = self.first_slot(service).ok_or(ServiceError::NotConnected)?;
+    pub async fn read_tools(&self, account: &str) -> Result<Vec<Value>, ServiceError> {
+        let slot = self.slot(account).ok_or(ServiceError::NotConnected)?;
         let deadline = Instant::now() + self.0.limits.list;
         self.tools_by(&slot, deadline).await
     }
@@ -291,12 +291,7 @@ impl Services {
         self.0.log.info(&format!("service {id}: {step}: {what}"));
     }
 
-    pub fn sign_in_number(&self, service: &str) -> Option<u64> {
-        let slot = self.first_slot(service)?;
-        self.permit(&slot).ok().map(|permit| permit.sign_in)
-    }
-
-    fn permit(&self, slot: &Slot) -> Result<Permit, ServiceError> {
+    pub(crate) fn permit(&self, slot: &Slot) -> Result<Permit, ServiceError> {
         if slot.leaving.load(Ordering::SeqCst) > 0 {
             return Err(ServiceError::NotConnected);
         }

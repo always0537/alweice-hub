@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -58,19 +58,29 @@ pub struct Place {
     pub project: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSwitches {
-    pub off: BTreeSet<String>,
+    pub starts_on: bool,
+    pub agents: BTreeMap<String, bool>,
     pub projects: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 impl ServiceSwitches {
+    pub fn starting(starts_on: bool) -> ServiceSwitches {
+        ServiceSwitches {
+            starts_on,
+            agents: BTreeMap::new(),
+            projects: BTreeMap::new(),
+        }
+    }
+
     pub fn is_on(&self, place: &Place) -> bool {
         let project = place.project.as_ref();
         let kinds = project.and_then(|project| self.projects.get(project));
         let of_project = kinds.and_then(|kinds| kinds.get(&place.kind));
-        of_project.map_or_else(|| !self.off.contains(&place.agent), |on| *on)
+        let set = of_project.or_else(|| self.agents.get(&place.agent));
+        set.copied().unwrap_or(self.starts_on)
     }
 }
 
@@ -100,7 +110,18 @@ pub struct ToolDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GivenService {
+pub struct AccountRef {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GivenAccount {
+    pub service: String,
+    pub service_name: String,
+    pub account: AccountRef,
+    pub about: String,
     pub tools: Vec<ToolDef>,
     pub switches: ServiceSwitches,
 }

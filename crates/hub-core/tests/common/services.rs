@@ -78,8 +78,15 @@ pub fn tool_list() -> String {
             "inputSchema": {"type": "object"}, "annotations": null})
     };
     let tools = ["jira_read", "jira_write"].map(tool);
-    let switches = json!({"off": [], "projects": {}});
-    json!({"services": [{"tools": tools, "switches": switches}]}).to_string()
+    let account = json!({
+        "service": "jira",
+        "serviceName": "Jira",
+        "account": {"id": "4f0c", "name": "main"},
+        "about": "",
+        "tools": tools,
+        "switches": {"startsOn": true, "agents": {}, "projects": {}},
+    });
+    json!({"services": [account]}).to_string()
 }
 
 pub fn give(hub: &Hub, list: &str) -> String {
