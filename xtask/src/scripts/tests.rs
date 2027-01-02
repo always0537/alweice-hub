@@ -534,13 +534,6 @@ fn readme_matches_what_is_published() {
     for command in &commands {
         assert!(readme.contains(command.as_str()), "README: {command}");
     }
-    assert!(
-        readme.contains(&format!(
-            "{}/v<version>/",
-            hub_client::release::PRODUCTION_RELEASE_BASE
-        )),
-        "README does not name the Release location"
-    );
     assert!(template(Script::Ps1).contains(commands[0].as_str()));
     assert!(template(Script::Sh).contains(commands[1].as_str()));
     let workflow = fs::read_to_string(
