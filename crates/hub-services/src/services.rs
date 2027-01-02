@@ -10,6 +10,7 @@ use rusqlite::Connection as Database;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
+use crate::accounts;
 use crate::client::Connection;
 use crate::hooks::{Hooks, Limits};
 use crate::lists::Reading;
@@ -24,7 +25,7 @@ use crate::store::{self, SignIn};
 pub struct Services(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
-    pub(crate) slots: Vec<Arc<Slot>>,
+    pub(crate) slots: Mutex<Vec<Arc<Slot>>>,
     pub(crate) db: Db,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) log: Log,
@@ -36,6 +37,7 @@ pub(crate) struct Inner {
 }
 
 pub(crate) struct Slot {
+    pub(crate) id: String,
     pub(crate) service: Service,
     pub(crate) attempt: Mutex<Attempt>,
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
@@ -55,6 +57,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Slot {
     pub(crate) fn new(service: Service, known: Known) -> Slot {
         Slot {
+            id: known.account.id.clone(),
             service,
             attempt: Mutex::default(),
             turn: Arc::default(),
@@ -80,15 +83,14 @@ impl Slot {
 impl Services {
     pub(crate) async fn start(env: &PartEnv, hooks: &Hooks) -> Result<Services, String> {
         let services = hooks.services();
-        let read = env.db.call(move |c| {
-            let slot = |service: Service| {
-                let known = store::known(c, &service.id)?;
-                Ok(Arc::new(Slot::new(service, known)))
-            };
-            services.into_iter().map(slot).collect()
+        let slots = env.db.call(move |c| {
+            let tx = c.transaction()?;
+            let slots = accounts::kept(&tx, services)?;
+            tx.commit()?;
+            Ok(slots)
         });
         Ok(Services(Arc::new(Inner {
-            slots: read.await?,
+            slots: Mutex::new(slots.await?),
             db: env.db.clone(),
             clock: env.clock.clone(),
             log: env.log.clone(),
@@ -100,10 +102,6 @@ impl Services {
         })))
     }
 
-    pub(crate) fn slot(&self, id: &str) -> Option<Arc<Slot>> {
-        self.0.slots.iter().find(|s| s.service.id == id).cloned()
-    }
-
     pub(crate) async fn change(
         &self,
         slot: &Arc<Slot>,
@@ -113,7 +111,7 @@ impl Services {
     ) -> Result<(), String> {
         let (services, slot) = (self.clone(), slot.clone());
         let changed = self.0.db.call(move |c| {
-            let id = &slot.service.id;
+            let id = &slot.id;
             let before = slot.sign_in();
             let tx = c.transaction()?;
             let after = change(&tx, before.clone())?;
@@ -121,6 +119,10 @@ impl Services {
                 _ if after == before => {}
                 Some(sign_in) => store::save_sign_in(&tx, id, sign_in)?,
                 None => store::remove_sign_in(&tx, id)?,
+            }
+            let is_first = after.is_some() && !lock(&slot.known).account.signed_in_once;
+            if is_first {
+                store::note_signed_in_once(&tx, id)?;
             }
             let number = |sign_in: &Option<SignIn>| sign_in.as_ref().map(|s| s.number);
             let is_another = after.is_none() || number(&after) != number(&before);
@@ -137,6 +139,7 @@ impl Services {
             {
                 let mut known = lock(&slot.known);
                 known.sign_in = after;
+                known.account.signed_in_once |= is_first;
                 if is_another {
                     known.allowed.clear();
                 }

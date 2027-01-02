@@ -36,7 +36,7 @@ fn an_answer_is_not_for_another_sign_in() {
     let (mut core, cookie, fake) = asking();
     let services = core.state().services.clone();
 
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     let number = || slot.sign_in().unwrap().number;
     let asked_with = number();
     fake.sign_in(&core, &cookie);
@@ -60,7 +60,7 @@ fn an_answer_is_not_for_another_sign_in() {
     let after = services.decide("local", "s1", &place(), "jira_write");
     assert_eq!(after, Decision::Ask);
 
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     let number = slot.sign_in().unwrap().number;
     let kept = services.allow(&slot, number, allowed.clone());
     core.rt.block_on(kept).unwrap();
@@ -100,7 +100,7 @@ fn off_while_the_permission_is_kept() {
     let off = "The user turned Jira off for this session in Alweice Hub.";
     assert_eq!(answer, Called::Done(ToolOutcome::Err(off.to_string())));
     assert!(fake.calls().is_empty());
-    let slot = services.slot("jira").unwrap();
+    let slot = services.first_slot("jira").unwrap();
     assert_eq!(lock(&slot.known).allowed.len(), 1);
 }
 
@@ -658,7 +658,7 @@ fn two_services_do_not_touch_each_other() {
     for fake in [&one.fake, &wiki] {
         set_list(fake, &["off", "ask", "allow"]);
     }
-    let slots = ["jira", "wiki"].map(|id| one.services().slot(id).unwrap());
+    let slots = ["jira", "wiki"].map(|id| one.services().first_slot(id).unwrap());
     let [jira_shown, wiki_shown] = slots.each_ref().map(|slot| || view(slot));
     let jira_off = jira_shown();
     one.sign_in_to("wiki", &wiki);

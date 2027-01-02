@@ -88,7 +88,7 @@ impl OneService {
     }
 
     pub(crate) fn slot(&self) -> Arc<Slot> {
-        self.services().0.slots[0].clone()
+        self.services().slots().remove(0)
     }
 
     pub(crate) fn kept_app(&self) -> Option<OwnApp> {
@@ -145,7 +145,7 @@ impl OneService {
     }
 
     pub(crate) fn sign_in_to(&self, id: &str, fake: &FakeService) {
-        let slot = self.services().slot(id).unwrap();
+        let slot = self.services().first_slot(id).unwrap();
         let url = self.connect_to(&slot, ORIGIN).unwrap();
         let code = Returned::Code(Secret(fake.authorize(&url)));
         self.come_back_with(&url, None, code).unwrap();
@@ -155,7 +155,7 @@ impl OneService {
     fn wait_until_listed(&self, slot: &Slot) {
         wait_until("the tools and the account", || {
             let sign_in = slot.sign_in().unwrap();
-            sign_in.listed_at.is_some() && sign_in.account.is_some()
+            sign_in.listed_at.is_some() && sign_in.signed_in_as.is_some()
         });
         wait_until_the_change_is_told(&self.services());
     }
@@ -200,8 +200,11 @@ impl OneService {
     }
 
     pub(crate) fn kept_refresh_token(&self) -> Option<String> {
-        let sql = "SELECT refresh_token FROM service_sign_ins WHERE service = 'jira'";
-        let read = self.core.db().query_row(sql, [], |row| row.get(0));
+        let sql = "SELECT refresh_token FROM service_sign_ins WHERE account_id = ?1";
+        let read = self
+            .core
+            .db()
+            .query_row(sql, [&self.slot().id], |row| row.get(0));
         read.ok().flatten()
     }
 

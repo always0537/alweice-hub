@@ -71,7 +71,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(
             tables(&conn),
             vec![
@@ -101,6 +101,7 @@ mod tests {
                 "schedule_runs",
                 "schedules",
                 "schema_version",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -143,7 +144,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -190,7 +191,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -275,7 +276,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -302,7 +303,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -363,7 +364,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -378,7 +379,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -466,7 +467,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -485,7 +486,7 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -503,6 +504,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -608,7 +610,7 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -626,6 +628,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -674,7 +677,7 @@ mod tests {
     fn store_login_sessions_have_device_columns() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut stmt = conn
             .prepare(
                 "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
@@ -740,7 +743,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         type Row = (
             String,
             i64,
@@ -865,7 +868,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
         assert_eq!(indexes(&conn), index);
@@ -900,7 +903,7 @@ mod tests {
         assert!(!before.contains(&"push_subscriptions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -918,6 +921,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -995,7 +999,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1013,6 +1017,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1067,7 +1072,7 @@ mod tests {
     fn migrates_to_hub_meta() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(hub_meta_rows(&conn), 1);
         let id = hub_id(&conn).unwrap().unwrap();
         ulid::Ulid::from_string(&id).unwrap();
@@ -1088,7 +1093,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1106,6 +1111,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1190,7 +1196,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         insert_machine(&conn, "m1", "hub-a").unwrap();
         assert!(insert_machine(&conn, "m2", "hub-a").is_err());
@@ -1210,7 +1216,7 @@ mod tests {
         assert!(!before.contains(&"machines".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1228,6 +1234,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1307,7 +1314,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         insert_recent_folder(&conn, "a1", "/w").unwrap();
         assert!(insert_recent_folder(&conn, "a1", "/w").is_err());
@@ -1328,7 +1335,7 @@ mod tests {
         assert!(!before.contains(&"recent_folders".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1346,6 +1353,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1407,7 +1415,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         insert(&conn, "/home/wc/.alweice-trash-x").unwrap();
         assert!(insert(&conn, "/home/wc/.alweice-trash-x").is_err());
@@ -1427,7 +1435,7 @@ mod tests {
         assert!(!before.contains(&"trash_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1445,6 +1453,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1524,7 +1533,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         assert_eq!(at_index(&conn), vec!["at".to_string()]);
         drop(conn);
@@ -1547,7 +1556,7 @@ mod tests {
         assert!(!before.contains(&"trash_items".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1565,6 +1574,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1630,7 +1640,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -1653,7 +1663,7 @@ mod tests {
         assert!(!before.contains(&"transfer_placed".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1671,6 +1681,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1788,7 +1799,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         check(&conn);
         drop(conn);
 
@@ -1810,7 +1821,7 @@ mod tests {
         assert!(!before.contains(&"transfers".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1828,6 +1839,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -1908,7 +1920,7 @@ mod tests {
         assert!(!before.contains(&"file_roots".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -1926,6 +1938,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2043,7 +2056,7 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2060,6 +2073,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2111,7 +2125,7 @@ mod tests {
         assert!(!before.contains(&"project_switches".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2126,6 +2140,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2174,7 +2189,7 @@ mod tests {
         assert!(!before.contains(&"plugin_pending".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2189,6 +2204,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2230,7 +2246,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(count_rows(&conn, "started"), 0);
         assert_eq!(count_rows(&conn, "machines"), 2);
 
@@ -2284,7 +2300,7 @@ mod tests {
         assert!(!before.contains(&"plugin_settings".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2298,6 +2314,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2352,7 +2369,7 @@ mod tests {
         assert!(!before.contains(&"plugin_removals".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
             ![
@@ -2365,6 +2382,7 @@ mod tests {
                 "project_switches",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "service_agents",
                 "service_allowed",
                 "service_apps",
@@ -2483,11 +2501,12 @@ mod tests {
         drop(conn);
 
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let added = [
             "machine_updates",
             "schedule_runs",
             "schedules",
+            "service_accounts",
             "service_lists",
             "session_returns",
             "session_runs",
@@ -2529,12 +2548,13 @@ mod tests {
         drop(conn);
 
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         before.extend(
             [
                 "auto_compact_default",
                 "schedule_runs",
                 "schedules",
+                "service_accounts",
                 "session_runs",
             ]
             .map(str::to_string),
@@ -2573,10 +2593,16 @@ mod tests {
         assert!(!before.contains(&"schedules".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         let mut after = tables(&conn);
         after.retain(|t| {
-            !["auto_compact_default", "schedule_runs", "schedules"].contains(&t.as_str())
+            ![
+                "auto_compact_default",
+                "schedule_runs",
+                "schedules",
+                "service_accounts",
+            ]
+            .contains(&t.as_str())
         });
         assert_eq!(after, before);
         assert_eq!(hub_id(&conn).unwrap(), id_before);
@@ -2599,7 +2625,7 @@ mod tests {
     fn schedule_runs_table() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
+        assert_eq!(version(&conn).unwrap(), 48);
         assert_eq!(count_rows(&conn, "schedule_runs"), 0);
         drop(conn);
 
@@ -2610,8 +2636,10 @@ mod tests {
         assert!(!before.contains(&"schedule_runs".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 47);
-        before.extend(["auto_compact_default", "schedule_runs"].map(str::to_string));
+        assert_eq!(version(&conn).unwrap(), 48);
+        before.extend(
+            ["auto_compact_default", "schedule_runs", "service_accounts"].map(str::to_string),
+        );
         before.sort();
         assert_eq!(tables(&conn), before);
         assert_eq!(hub_id(&conn).unwrap(), id_before);
@@ -2627,6 +2655,91 @@ mod tests {
             add(stage, stage).unwrap();
         }
         assert!(add("other", "working").is_err());
+    }
+
+    const SERVICES_OF_47: &str = r#"
+        INSERT INTO service_sign_ins
+            (service, client_id, access_token, refresh_token, account, sites, tools, listed_at)
+        VALUES ('jira', 'hub-1', 'a-jira', 'r-jira', 'Wei', '["x.example"]', '[]', 2),
+               ('bitbucket', 'hub-2', NULL, NULL, 'Wei Cheng', NULL, NULL, NULL);
+        INSERT INTO service_clients VALUES ('jira', 'http://a', 'hub-1'),
+            ('jira', 'http://b', 'hub-3'), ('wiki', 'http://a', 'hub-4');
+        INSERT INTO service_tools VALUES ('jira', 'read', 'ask'), ('slack', 'send', 'off');
+        INSERT INTO service_allowed VALUES ('local', 's1', 'jira', 'read'),
+            ('m1', 's1', 'bitbucket', 'merge');
+        INSERT INTO service_agents VALUES ('jira', 'local', 'a1'), ('trello', 'm1', 'a1');
+        INSERT INTO service_projects VALUES ('jira', 'local', 'p1', 'claude', 1),
+            ('asana', 'local', 'p1', 'codex', 0);
+        INSERT INTO service_apps VALUES ('github', '12.34', 'secret');
+    "#;
+
+    fn texts(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    const SERVICE_TABLES: [(&str, &str); 7] = [
+        (
+            "service_sign_ins",
+            "client_id, access_token, refresh_token, SIGNED_IN_AS, sites, tools, listed_at",
+        ),
+        ("service_clients", "redirect_uri, client_id"),
+        ("service_tools", "tool, setting"),
+        ("service_allowed", "machine, session, tool"),
+        ("service_agents", "machine, agent"),
+        ("service_projects", "machine, project, kind, is_on"),
+        ("service_apps", "client_id, client_secret"),
+    ];
+
+    #[test]
+    fn service_accounts_take_over_what_the_services_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..47]).unwrap();
+        conn.execute_batch(SERVICES_OF_47).unwrap();
+        let before = SERVICE_TABLES.map(|(table, columns)| {
+            let columns = columns.replace("SIGNED_IN_AS", "account");
+            let sql = format!("SELECT json_array(service, {columns}) FROM {table} ORDER BY 1");
+            texts(&conn, &sql)
+        });
+        assert!(before.iter().all(|rows| !rows.is_empty()));
+        drop(conn);
+
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 48);
+        let after = SERVICE_TABLES.map(|(table, columns)| {
+            let columns = columns.replace("SIGNED_IN_AS", "signed_in_as");
+            let sql = format!(
+                "SELECT json_array(a.service, {columns}) FROM {table}
+                 JOIN service_accounts a ON a.id = account_id ORDER BY 1"
+            );
+            texts(&conn, &sql)
+        });
+        assert_eq!(after, before);
+
+        let accounts = "SELECT service || ' ' || name || ' ' || about || ' ' || starts_on || ' ' ||
+                               signed_in_once FROM service_accounts ORDER BY 1";
+        assert_eq!(
+            texts(&conn, accounts),
+            [
+                "asana main  1 0",
+                "bitbucket main  1 1",
+                "github main  1 0",
+                "jira main  1 1",
+                "slack main  1 1",
+                "trello main  1 0",
+                "wiki main  1 0",
+            ]
+        );
+        let ids = texts(&conn, "SELECT DISTINCT id FROM service_accounts");
+        assert_eq!(ids.len(), 7);
+        let is_hex = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        assert!(ids.iter().all(is_hex), "{ids:?}");
+        assert_eq!(count_rows(&conn, "service_agents WHERE is_on = 0"), 2);
+        assert_eq!(
+            count_rows(&conn, "service_sign_ins WHERE identity IS NULL"),
+            2
+        );
     }
 
     fn count_rows(conn: &Connection, table: &str) -> i64 {

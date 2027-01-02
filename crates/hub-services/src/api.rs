@@ -52,7 +52,7 @@ fn asked(
     id: &str,
 ) -> Result<(String, Arc<Slot>), Response> {
     let id_hash = browser_sign_in(auth)?;
-    match state.services.slot(id) {
+    match state.services.first_slot(id) {
         Some(slot) => Ok((id_hash, slot)),
         None => Err(ApiError::not_found().into_response()),
     }

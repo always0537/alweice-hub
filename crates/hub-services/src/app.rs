@@ -137,7 +137,7 @@ impl Services {
                 }
                 app
             };
-            store::save_app(c, &slot.service.id, &app)?;
+            store::save_app(c, &slot.id, &app)?;
             lock(&slot.known).app = Some(app);
             services.tell();
             Ok(Ok(()))

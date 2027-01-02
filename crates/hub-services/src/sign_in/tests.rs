@@ -322,17 +322,21 @@ fn leaving_does_not_lose_a_sign_in() {
 }
 
 fn add_settings(one: &OneService) {
-    let rows = "INSERT INTO service_allowed VALUES ('local', 's1', 'jira', 'a'),
-                    ('local', 's1', 'x', 'a');
-                INSERT INTO service_tools VALUES ('jira', 'b', 'off');";
-    one.core.db().execute_batch(rows).unwrap();
+    let rows = format!(
+        "INSERT INTO service_allowed VALUES ('local', 's1', '{0}', 'a'),
+             ('local', 's1', 'x', 'a');
+         INSERT INTO service_tools VALUES ('{0}', 'b', 'off');",
+        one.slot().id
+    );
+    one.core.db().execute_batch(&rows).unwrap();
 }
 
 fn assert_only_settings_are_left(one: &OneService) {
     assert_eq!(one.count("service_sign_ins"), 0);
     assert_eq!(one.count("service_clients"), 0);
-    assert_eq!(one.count("service_allowed WHERE service = 'jira'"), 0);
-    assert_eq!(one.count("service_allowed WHERE service = 'x'"), 1);
+    let allowed = format!("service_allowed WHERE account_id = '{}'", one.slot().id);
+    assert_eq!(one.count(&allowed), 0);
+    assert_eq!(one.count("service_allowed WHERE account_id = 'x'"), 1);
     assert_eq!(one.count("service_tools"), 1);
 }
 
@@ -445,7 +449,7 @@ fn a_callback_that_takes_too_long() {
     };
     one.in_paused_time(hooks, async |services| {
         let bus = services.0.bus.upgrade().unwrap();
-        let slot = services.0.slots[0].clone();
+        let slot = services.slots().remove(0);
         let browser = BROWSER.to_string();
         let url = services.connect(&slot, ORIGIN, browser).await.unwrap();
         let held = one.fake.hold(Step::Exchange);

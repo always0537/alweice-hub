@@ -113,18 +113,14 @@ impl Services {
         redirect_uri: &str,
         deadline: Instant,
     ) -> Result<String, SignInError> {
-        let key = (slot.service.id.clone(), redirect_uri.to_string());
+        let key = (slot.id.clone(), redirect_uri.to_string());
         let known = self.0.db.call(move |c| store::client(c, &key.0, &key.1));
         if let Some(id) = known.await.map_err(SignInError::Database)? {
             return Ok(id);
         }
         let oauth = self.oauth(slot);
         let id = oauth.register(metadata, redirect_uri, deadline).await?;
-        let row = (
-            slot.service.id.clone(),
-            redirect_uri.to_string(),
-            id.clone(),
-        );
+        let row = (slot.id.clone(), redirect_uri.to_string(), id.clone());
         let saved = self
             .0
             .db
@@ -135,7 +131,7 @@ impl Services {
 
     pub(crate) fn returned(&self, state: &str, id_hash: &str) -> Option<(Arc<Slot>, Pending)> {
         let now = self.0.clock.now();
-        self.0.slots.iter().find_map(|slot| {
+        self.slots().iter().find_map(|slot| {
             let mut attempt = lock(&slot.attempt);
             let pending = attempt.pending.take_if(|pending| {
                 same_secret(&pending.state.0, state) && pending.id_hash == id_hash
@@ -218,11 +214,11 @@ impl Services {
     }
 
     async fn forget_client(&self, slot: &Slot, client_id: String) -> Result<(), SignInError> {
-        let service = slot.service.id.clone();
+        let account = slot.id.clone();
         let forgotten = self
             .0
             .db
-            .call(move |c| store::forget_client(c, &service, &client_id));
+            .call(move |c| store::forget_client(c, &account, &client_id));
         forgotten.await.map_err(SignInError::Database)
     }
 
@@ -247,7 +243,7 @@ impl Services {
                 refresh_token: tokens.refresh,
                 renewed_at: Some(now),
                 problem: None,
-                account: None,
+                signed_in_as: None,
                 sites: None,
                 tools,
                 listed_at,

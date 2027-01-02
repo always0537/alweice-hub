@@ -29,7 +29,7 @@ pub(crate) struct Reading {
 #[derive(Default)]
 struct Shown {
     sites: Option<Vec<String>>,
-    account: Option<String>,
+    signed_in_as: Option<String>,
 }
 
 impl Services {
@@ -41,11 +41,11 @@ impl Services {
                 name: slot.service.name.clone(),
             })
         };
-        self.0.slots.iter().filter_map(tools).collect()
+        self.slots().iter().filter_map(tools).collect()
     }
 
     pub fn refresh(&self) {
-        self.0.slots.iter().for_each(|slot| self.read_again(slot));
+        self.slots().iter().for_each(|slot| self.read_again(slot));
     }
 
     pub(crate) fn read_again(&self, slot: &Arc<Slot>) {
@@ -99,7 +99,7 @@ impl Services {
                             listed_at: Some(now),
                             list_problem: None,
                             sites: shown.sites.or(current.sites),
-                            account: shown.account.or(current.account),
+                            signed_in_as: shown.signed_in_as.or(current.signed_in_as),
                             ..current
                         }
                     }
@@ -142,7 +142,7 @@ impl Services {
         let mut shown = Shown::default();
         let mut kept = BTreeMap::new();
         let service = &slot.service;
-        if sign_in.sites.is_some() && sign_in.account.is_some() {
+        if sign_in.sites.is_some() && sign_in.signed_in_as.is_some() {
             return shown;
         }
         if let Some(lookup) = &service.sites {
@@ -152,10 +152,10 @@ impl Services {
             shown.sites = (!sites.is_empty()).then_some(sites);
         }
         if let Some(lookup) = &service.account
-            && sign_in.account.is_none()
+            && sign_in.signed_in_as.is_none()
         {
             let accounts = self.look_up(slot, lookup, &mut kept, deadline).await;
-            shown.account = accounts.iter().find_map(|account| first_line(account));
+            shown.signed_in_as = accounts.iter().find_map(|account| first_line(account));
         }
         shown
     }

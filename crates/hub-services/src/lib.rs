@@ -1,3 +1,4 @@
+mod accounts;
 mod api;
 mod app;
 mod client;
@@ -51,6 +52,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         number: 38,
         sql: include_str!("../migrations/0038_service_app_secret.sql"),
+    },
+    Migration {
+        number: 48,
+        sql: include_str!("../migrations/0048_service_accounts.sql"),
     },
 ];
 

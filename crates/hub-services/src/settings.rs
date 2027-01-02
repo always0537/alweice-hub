@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::accounts::Account;
 use crate::app::OwnApp;
 use crate::errors::ServiceError;
 use crate::mcp::McpResult;
@@ -38,6 +39,7 @@ pub(crate) struct Allowed {
 
 #[derive(Default)]
 pub(crate) struct Known {
+    pub(crate) account: Account,
     pub(crate) sign_in: Option<SignIn>,
     pub(crate) app: Option<OwnApp>,
     pub(crate) settings: HashMap<String, Setting>,
@@ -55,7 +57,7 @@ impl Known {
         self.settings.get(tool).copied().unwrap_or(Setting::Allow)
     }
 
-    fn is_on(&self, machine: &str, place: &Place) -> bool {
+    pub(crate) fn is_on(&self, machine: &str, place: &Place) -> bool {
         let switches = self.switches.get(machine);
         switches.is_none_or(|switches| switches.is_on(place))
     }
@@ -141,7 +143,7 @@ impl Services {
                 Vec::new()
             }
         };
-        self.0.slots.iter().flat_map(tools).collect()
+        self.first_slots().iter().flat_map(tools).collect()
     }
 
     pub fn given(&self, machine: &str) -> Vec<GivenService> {
@@ -154,11 +156,11 @@ impl Services {
                 switches: known.switches.get(machine).cloned().unwrap_or_default(),
             })
         };
-        self.0.slots.iter().filter_map(given).collect()
+        self.first_slots().iter().filter_map(given).collect()
     }
 
     pub fn has_project_switches(&self, machine: &str) -> bool {
-        self.0.slots.iter().any(|slot| {
+        self.slots().iter().any(|slot| {
             let known = lock(&slot.known);
             let switches = known.switches.get(machine);
             switches.is_some_and(|switches| !switches.projects.is_empty())
@@ -231,7 +233,7 @@ impl Services {
         approved: bool,
     ) -> Verdict {
         let unknown = || Verdict::Refused(format!("Unknown tool: {name}"));
-        let mut slots = self.0.slots.iter();
+        let mut slots = self.first_slots().into_iter();
         let Some(slot) = slots.find(|slot| has_prefix(slot.service.agent_prefix(), name)) else {
             return unknown();
         };
@@ -284,7 +286,7 @@ impl Services {
                     return Ok(());
                 }
             }
-            store::allow(c, &slot.service.id, &allowed)?;
+            store::allow(c, &slot.id, &allowed)?;
             lock(&slot.known).allowed.insert(allowed);
             services.note_change();
             Ok(())
@@ -297,7 +299,7 @@ impl Services {
         service: &str,
         mut set: BTreeMap<String, Setting>,
     ) -> Result<(), NotSet> {
-        let slot = self.slot(service).ok_or(NotSet::NoService)?;
+        let slot = self.first_slot(service).ok_or(NotSet::NoService)?;
         let services = self.clone();
         let done = self.0.db.call(move |c| {
             {
@@ -313,8 +315,8 @@ impl Services {
             }
             let tx = c.transaction()?;
             for (tool, setting) in &set {
-                store::save_setting(&tx, &slot.service.id, tool, *setting)?;
-                store::clear_allowed_tool(&tx, &slot.service.id, tool)?;
+                store::save_setting(&tx, &slot.id, tool, *setting)?;
+                store::clear_allowed_tool(&tx, &slot.id, tool)?;
             }
             tx.commit()?;
             {
@@ -335,7 +337,7 @@ impl Services {
         machine: String,
         switch: Switch,
     ) -> Result<(), NotSet> {
-        let slot = self.slot(service).ok_or(NotSet::NoService)?;
+        let slot = self.first_slot(service).ok_or(NotSet::NoService)?;
         let services = self.clone();
         let done = self.0.db.call(move |c| {
             let before = lock(&slot.known).switches.get(&machine).cloned();
@@ -345,7 +347,7 @@ impl Services {
             if after == before {
                 return Ok(());
             }
-            store::save_switch(c, &slot.service.id, &machine, &switch)?;
+            store::save_switch(c, &slot.id, &machine, &switch)?;
             {
                 let switches = &mut lock(&slot.known).switches;
                 if after == ServiceSwitches::default() {

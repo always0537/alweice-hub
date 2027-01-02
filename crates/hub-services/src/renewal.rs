@@ -76,7 +76,7 @@ impl Services {
                 () = sleep(self.0.limits.tick) => {}
             }
             let now = self.0.clock.now();
-            for slot in &self.0.slots {
+            for slot in &self.slots() {
                 let due = slot.sign_in().filter(|sign_in| sign_in.is_due(now));
                 if let Some(access) = due.and_then(|sign_in| sign_in.access_token) {
                     self.renewal(slot, &access);
@@ -212,10 +212,10 @@ impl Services {
         problem: String,
         forgotten: Option<String>,
     ) -> ServiceError {
-        let (access, service) = (access.clone(), slot.service.id.clone());
+        let (access, account) = (access.clone(), slot.id.clone());
         let ended = self.change(slot, move |c, sign_in| {
             if let Some(client_id) = forgotten {
-                store::forget_client(c, &service, &client_id)?;
+                store::forget_client(c, &account, &client_id)?;
             }
             Ok(sign_in.map(|sign_in| {
                 if sign_in.access_token.as_ref() != Some(&access) {

@@ -53,12 +53,11 @@ struct ToolView {
 
 impl Services {
     pub(crate) fn views(&self) -> Vec<ServiceView> {
-        self.0.slots.iter().map(|slot| slot.view()).collect()
+        self.first_slots().iter().map(|slot| slot.view()).collect()
     }
 
     pub fn status(&self) -> Vec<ServiceStatus> {
-        self.0
-            .slots
+        self.first_slots()
             .iter()
             .map(|slot| slot.status(&lock(&slot.known)))
             .collect()
@@ -106,7 +105,7 @@ impl Slot {
         };
         if let Some(sign_in) = known.sign_in.clone() {
             status.problem = sign_in.problem;
-            status.account = sign_in.account;
+            status.account = sign_in.signed_in_as;
             status.sites = sign_in.sites.unwrap_or_default();
             status.listed_at = sign_in.listed_at;
             status.list_problem = sign_in.list_problem;

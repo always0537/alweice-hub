@@ -71,8 +71,12 @@ pub fn unlock(c: &Client, cookie: &str) {
 }
 
 pub fn kept_refresh_token(c: &TestCore) -> Option<String> {
-    let sql = "SELECT refresh_token FROM service_sign_ins WHERE service = 'jira'";
-    c.db().query_row(sql, [], |r| r.get(0)).ok().flatten()
+    let sql = "SELECT refresh_token FROM service_sign_ins WHERE account_id = ?1";
+    let account = c.state().services.first_account("jira");
+    c.db()
+        .query_row(sql, [account], |r| r.get(0))
+        .ok()
+        .flatten()
 }
 
 pub fn core_log(c: &TestCore) -> String {
