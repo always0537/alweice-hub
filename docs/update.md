@@ -10,7 +10,7 @@ In a terminal:
 alweice-hub update
 ```
 
-This installs the new version right away. Open conversations come back by themselves.
+This installs the new version right away. Open conversations come back by themselves; open terminals end.
 
 The Hub never installs an update of itself without you.
 

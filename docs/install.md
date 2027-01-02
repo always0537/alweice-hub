@@ -58,7 +58,7 @@ alweice-hub start
 alweice-hub restart
 ```
 
-After a restart, open conversations come back by themselves.
+After a restart, open conversations come back by themselves. Open terminals end.
 
 ## An agent is not found
 
