@@ -2,7 +2,7 @@ use hub_base::testing::{PASSWORD, PartCore, sign_in, wait_until};
 use serde_json::json;
 
 use super::*;
-use crate::testing::one_service::OneService;
+use crate::testing::one_service::{OneService, end_now};
 use crate::testing::{FakeService, Step, requests, start, tool};
 use crate::{Hooks, Service, ServicesState, SignedInAccount};
 
@@ -919,11 +919,6 @@ fn with_two_of_each() -> (OneService, FakeService, [Arc<Slot>; 4]) {
     (one, wiki, slots)
 }
 
-fn end(slot: &Slot) {
-    let sign_in = &mut lock(&slot.known).sign_in;
-    sign_in.as_mut().unwrap().access_token = None;
-}
-
 fn tools_off(slot: &Slot) {
     let mut known = lock(&slot.known);
     let names = known.list().to_vec().into_iter();
@@ -954,14 +949,17 @@ fn which_accounts_are_given() {
     };
     assert_eq!(given(), []);
     for at in [3, 1, 0, 2] {
-        one.sign_in_slot(&slots[at], if at < 2 { &one.fake } else { &wiki });
+        let person = at.to_string();
+        let fake = if at < 2 { &one.fake } else { &wiki };
+        fake.set_person(&person, "Mei Lin");
+        one.sign_in_slot(&slots[at], fake);
     }
     let of_wiki = [expected(2, "main", true), expected(3, "second", true)];
     let of_jira = [expected(0, "main", true), expected(1, "second", true)];
     assert_eq!(given(), [of_jira, of_wiki.clone()].concat());
 
     one.sign_out();
-    end(&slots[1]);
+    end_now(&slots[1]);
     tools_off(&slots[2]);
     let [_, second] = of_wiki;
     let left = [
@@ -993,13 +991,14 @@ fn which_accounts_have_a_sign_in() {
     let second = one.add_account("jira", "second");
     let first = one.slot();
     assert_eq!(sign_ins(&one), [signed_in(&first, Some("main"))]);
+    one.fake.set_person("2", "Ana Diaz");
     one.sign_in_slot(&second, &one.fake);
     let both = [
         signed_in(&first, Some("main")),
         signed_in(&second, Some("second")),
     ];
     assert_eq!(sign_ins(&one), both);
-    end(&first);
+    end_now(&first);
     assert_eq!(sign_ins(&one), both[1..]);
     assert_eq!(one.services().sign_ins("nope"), []);
 }

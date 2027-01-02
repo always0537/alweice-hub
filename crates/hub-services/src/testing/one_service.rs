@@ -264,6 +264,11 @@ pub(crate) fn end_sign_in(core: &PartCore<ServicesState, Hooks>, fake: &FakeServ
     wait_until_the_change_is_told(services);
 }
 
+pub(crate) fn end_now(slot: &Slot) {
+    let sign_in = &mut lock(&slot.known).sign_in;
+    sign_in.as_mut().unwrap().access_token = None;
+}
+
 fn wait_until_the_change_is_told(services: &Services) {
     services.0.db.call_blocking(|_| Ok(())).unwrap();
 }

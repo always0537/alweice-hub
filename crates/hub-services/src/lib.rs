@@ -11,6 +11,7 @@ mod mcp;
 mod names;
 mod oauth;
 mod renewal;
+mod same_person;
 mod secret;
 mod service;
 mod services;

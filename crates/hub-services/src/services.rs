@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -11,6 +12,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use crate::accounts;
+use crate::app::OwnApp;
 use crate::client::Connection;
 use crate::hooks::{Hooks, Limits};
 use crate::lists::Reading;
@@ -34,10 +36,12 @@ pub(crate) struct Inner {
     pub(crate) runtime: Handle,
     pub(crate) exchanges: watch::Sender<Exchanges>,
     pub(crate) changes: watch::Sender<u64>,
+    pub(crate) checks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 pub(crate) struct Slot {
     pub(crate) id: String,
+    is_draft: bool,
     pub(crate) service: Service,
     pub(crate) attempt: Mutex<Attempt>,
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
@@ -59,6 +63,7 @@ impl Slot {
     pub(crate) fn new(service: Service, known: Known) -> Slot {
         Slot {
             id: known.account.id.clone(),
+            is_draft: false,
             service,
             attempt: Mutex::default(),
             turn: Arc::default(),
@@ -70,6 +75,19 @@ impl Slot {
             connection: tokio::sync::Mutex::default(),
             renewals: Mutex::default(),
             reading: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn draft(of: &Slot, app: OwnApp, sign_in: SignIn) -> Slot {
+        let known = Known {
+            app: Some(app),
+            sign_in: Some(sign_in),
+            ..Known::default()
+        };
+        Slot {
+            is_draft: true,
+            metadata: Mutex::new(lock(&of.metadata).clone()),
+            ..Slot::new(of.service.clone(), known)
         }
     }
 
@@ -105,6 +123,7 @@ impl Services {
             runtime: Handle::current(),
             exchanges: watch::Sender::default(),
             changes: watch::Sender::default(),
+            checks: Mutex::default(),
         })))
     }
 
@@ -122,6 +141,11 @@ impl Services {
             }
             let id = &slot.id;
             let before = slot.sign_in();
+            if slot.is_draft {
+                let after = change(c, before)?;
+                lock(&slot.known).sign_in = after;
+                return Ok(());
+            }
             let tx = c.transaction()?;
             let after = change(&tx, before.clone())?;
             match &after {
@@ -177,6 +201,7 @@ fn shown(sign_in: SignIn) -> SignIn {
         refresh_token: None,
         renewed_at: None,
         listed_at: None,
+        identity: None,
         ..sign_in
     }
 }

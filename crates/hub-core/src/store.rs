@@ -2661,16 +2661,16 @@ mod tests {
         INSERT INTO service_sign_ins
             (service, client_id, access_token, refresh_token, account, sites, tools, listed_at)
         VALUES ('jira', 'hub-1', 'a-jira', 'r-jira', 'Wei', '["x.example"]', '[]', 2),
-               ('bitbucket', 'hub-2', NULL, NULL, 'Wei Cheng', NULL, NULL, NULL);
+               ('notes', 'hub-2', NULL, NULL, 'Wei Cheng', NULL, NULL, NULL);
         INSERT INTO service_clients VALUES ('jira', 'http://a', 'hub-1'),
             ('jira', 'http://b', 'hub-3'), ('wiki', 'http://a', 'hub-4');
         INSERT INTO service_tools VALUES ('jira', 'read', 'ask'), ('slack', 'send', 'off');
         INSERT INTO service_allowed VALUES ('local', 's1', 'jira', 'read'),
-            ('m1', 's1', 'bitbucket', 'merge');
+            ('m1', 's1', 'notes', 'merge');
         INSERT INTO service_agents VALUES ('jira', 'local', 'a1'), ('trello', 'm1', 'a1');
-        INSERT INTO service_projects VALUES ('jira', 'local', 'p1', 'claude', 1),
-            ('asana', 'local', 'p1', 'codex', 0);
-        INSERT INTO service_apps VALUES ('github', '12.34', 'secret');
+        INSERT INTO service_projects VALUES ('jira', 'local', 'p1', 'x', 1),
+            ('asana', 'local', 'p1', 'y', 0);
+        INSERT INTO service_apps VALUES ('forms', '12.34', 'secret');
     "#;
 
     fn texts(conn: &Connection, sql: &str) -> Vec<String> {
@@ -2723,9 +2723,9 @@ mod tests {
             texts(&conn, accounts),
             [
                 "asana main  1 0",
-                "bitbucket main  1 1",
-                "github main  1 0",
+                "forms main  1 0",
                 "jira main  1 1",
+                "notes main  1 1",
                 "slack main  1 1",
                 "trello main  1 0",
                 "wiki main  1 0",

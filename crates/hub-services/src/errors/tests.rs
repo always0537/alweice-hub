@@ -140,6 +140,18 @@ fn the_browser_is_told_why_a_sign_in_failed() {
             "SERVICE_FAILED",
             "Jira does not know this Client ID.",
         ),
+        (
+            SignInError::Over,
+            409,
+            "SIGN_IN_OVER",
+            "This sign-in is over. Start it again.",
+        ),
+        (
+            SignInError::SamePerson("work".to_string()),
+            409,
+            "CONFLICT",
+            "This is the same Jira account as work. Sign out on Jira's own site, then connect again.",
+        ),
     ] {
         let told = error.answer("Jira");
         assert_eq!((told.status.as_u16(), told.code), (status, code));

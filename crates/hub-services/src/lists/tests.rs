@@ -303,3 +303,20 @@ fn what_the_catalog_has() {
     one.core.restart();
     assert_eq!(one.services().catalog(), catalog);
 }
+
+#[test]
+fn who_signed_in_before_is_read_with_the_next_list() {
+    let mut one = OneService::signed_in();
+    let forget = "UPDATE service_sign_ins SET identity = NULL";
+    one.core.db().execute(forget, []).unwrap();
+    one.core.restart();
+    let looked = one.fake.seen(Step::Account).len();
+    refresh(&one);
+    let identity = one.slot().sign_in().unwrap().identity;
+    assert_eq!(identity.as_deref(), Some("1"));
+    assert_eq!(one.fake.seen(Step::Account).len(), looked + 2);
+    refresh(&one);
+    assert_eq!(one.fake.seen(Step::Account).len(), looked + 2);
+    one.services().0.db.call_blocking(|_| Ok(())).unwrap();
+    assert_eq!(one.told(), 0);
+}

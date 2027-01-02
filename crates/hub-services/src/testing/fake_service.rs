@@ -114,7 +114,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Clone)]
+pub(super) struct Person {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
 struct Grant {
+    person: Option<Person>,
     client_id: String,
     redirect_uri: String,
     challenge: String,
@@ -130,6 +137,8 @@ pub(super) struct State {
     codes: HashMap<String, Grant>,
     access: HashSet<String>,
     refresh: HashSet<String>,
+    person: Option<Person>,
+    people: HashMap<String, Person>,
     newest_access: String,
     newest_refresh: String,
     lasts: Option<i64>,
@@ -233,13 +242,14 @@ impl FakeService {
         assert_eq!(page, format!("{}/authorize", self.shared.base));
         let query = fields(query);
         let field = |name: &str| query[name].as_str().unwrap().to_string();
+        let mut state = self.state();
         let grant = Grant {
+            person: state.person.clone(),
             client_id: field("client_id"),
             redirect_uri: field("redirect_uri"),
             challenge: field("code_challenge"),
         };
         let code = random_secret();
-        let mut state = self.state();
         state.secrets.push(code.clone());
         state.codes.insert(code.clone(), grant);
         code
@@ -302,6 +312,11 @@ impl FakeService {
         let mut state = self.state();
         state.mcp.account = name.to_string();
         state.mcp.site = site.to_string();
+    }
+
+    pub fn set_person(&self, id: &str, name: &str) {
+        let (id, name) = (id.to_string(), name.to_string());
+        self.state().person = Some(Person { id, name });
     }
 
     pub fn hold(&self, step: Step) -> Held {
@@ -608,7 +623,8 @@ impl Shared {
             Step::Renew => {
                 let old = seen.body["refresh_token"].as_str().unwrap_or_default();
                 if state.refresh.remove(old) {
-                    state.tokens()
+                    let person = state.people.get(old).cloned();
+                    state.tokens(person)
                 } else {
                     no_grant()
                 }
@@ -664,6 +680,10 @@ impl Step {
 }
 
 impl State {
+    pub(super) fn person_with(&self, access: &str) -> Option<Person> {
+        self.people.get(access).cloned()
+    }
+
     pub(super) fn is_valid(&self, access: &str) -> bool {
         self.access.contains(access)
     }
@@ -672,17 +692,24 @@ impl State {
         let code = form["code"].as_str().unwrap_or_default();
         let verifier = form["code_verifier"].as_str().unwrap_or_default();
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
-        let valid = self.codes.remove(code).is_some_and(|grant| {
+        let grant = self.codes.remove(code).filter(|grant| {
             form["client_id"] == grant.client_id
                 && form["redirect_uri"] == grant.redirect_uri
                 && form["resource"] == resource
                 && challenge == grant.challenge
         });
-        if valid { self.tokens() } else { no_grant() }
+        match grant {
+            Some(grant) => self.tokens(grant.person),
+            None => no_grant(),
+        }
     }
 
-    fn tokens(&mut self) -> Out {
+    fn tokens(&mut self, person: Option<Person>) -> Out {
         let (access, refresh) = (random_secret(), random_secret());
+        if let Some(person) = person {
+            let of_person = [&access, &refresh].map(|token| (token.clone(), person.clone()));
+            self.people.extend(of_person);
+        }
         self.secrets.extend([access.clone(), refresh.clone()]);
         self.access.insert(access.clone());
         self.refresh.insert(refresh.clone());

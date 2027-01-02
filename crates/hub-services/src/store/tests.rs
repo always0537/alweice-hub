@@ -19,6 +19,7 @@ fn a_sign_in_prints_no_token() {
         renewed_at: None,
         problem: None,
         signed_in_as: None,
+        identity: None,
         sites: None,
         tools: None,
         listed_at: None,

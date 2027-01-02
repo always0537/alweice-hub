@@ -7,10 +7,10 @@ use serde_json::json;
 
 use super::*;
 use crate::Hooks;
-use crate::service::Service;
+use crate::service::{Lookup, Service};
 use crate::status::ServiceState;
 use crate::testing::one_service::{
-    BROWSER, ORIGIN, OneService, app_with_secret, is_over, query, reached,
+    BROWSER, ORIGIN, OneService, app_with_secret, end_now, is_over, query, reached,
 };
 use crate::testing::{FakeService, Part, Reply, Seen, Step, state_of};
 
@@ -472,4 +472,172 @@ fn a_callback_that_takes_too_long() {
     });
     let newest = one.fake.newest_refresh_token();
     assert_eq!(one.kept_refresh_token(), Some(newest));
+}
+
+const MEI: &str = "1";
+const ANA: &str = "2";
+
+fn with_two(service: impl FnOnce(&FakeService) -> Service) -> (OneService, Arc<Slot>) {
+    let mut one = OneService::start(service);
+    one.sign_in_and_list();
+    let second = one.add_account("jira", "second");
+    (one, second)
+}
+
+fn sign_in_as(one: &OneService, slot: &Arc<Slot>, person: &str) -> Result<(), SignInError> {
+    one.fake.set_person(person, "Mei Lin");
+    one.come_back(&one.connect_to(slot, ORIGIN).unwrap())
+}
+
+fn same_as(account: &str) -> Result<(), SignInError> {
+    Err(SignInError::SamePerson(account.to_string()))
+}
+
+fn forget_identity(slot: &Slot) {
+    lock(&slot.known).sign_in.as_mut().unwrap().identity = None;
+}
+
+#[test]
+fn the_same_person_is_not_signed_in_twice() {
+    let (one, second) = with_two(FakeService::service);
+    let first = one.slot().sign_in();
+    assert_eq!(sign_in_as(&one, &second, MEI), same_as("main"));
+    assert_eq!(second.sign_in(), None);
+
+    assert_eq!(sign_in_as(&one, &second, ANA), Ok(()));
+    wait_until("the identity", || {
+        second.sign_in().unwrap().listed_at.is_some()
+    });
+    let before = second.sign_in();
+    assert_eq!(before.as_ref().unwrap().identity.as_deref(), Some(ANA));
+    assert_eq!(sign_in_as(&one, &second, MEI), same_as("main"));
+    assert_eq!(second.sign_in(), before);
+    assert_eq!(one.slot().sign_in(), first);
+    assert_eq!(sign_in_as(&one, &one.slot(), MEI), Ok(()));
+
+    end_now(&one.slot());
+    assert_eq!(sign_in_as(&one, &second, MEI), same_as("main"));
+    assert!(one.fake.seen(Step::Revoke).is_empty());
+    one.sign_out();
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+}
+
+#[test]
+fn another_site_is_another_account() {
+    let (one, second) = with_two(FakeService::service);
+    one.fake.set_account("Mei Lin", "https://other.example");
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+
+    let without_sites = |fake: &FakeService| {
+        let service = fake.service();
+        let cloud = json!({ "cloudId": "11111111-2222-3333-4444-555555555555" });
+        let filled = |lookup: Option<Lookup>| {
+            let args = cloud.as_object().unwrap().clone();
+            lookup.map(|lookup| Lookup { args, ..lookup })
+        };
+        Service {
+            sites: None,
+            account: filled(service.account.clone()),
+            identity: filled(service.identity.clone()),
+            ..service
+        }
+    };
+    let (one, second) = with_two(without_sites);
+    one.fake.set_account("Mei Lin", "https://other.example");
+    assert_eq!(sign_in_as(&one, &second, MEI), same_as("main"));
+    assert_eq!(sign_in_as(&one, &second, ANA), Ok(()));
+}
+
+#[test]
+fn what_cannot_be_compared_is_signed_in() {
+    let (one, second) = with_two(FakeService::service);
+    forget_identity(&one.slot());
+    assert_eq!(sign_in_as(&one, &second, MEI), same_as("main"));
+
+    one.fake.answer_next(Step::Account, Reply::Status(500));
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+
+    let (one, second) = with_two(FakeService::service);
+    one.end_sign_in();
+    forget_identity(&one.slot());
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+
+    let (one, second) = with_two(FakeService::service);
+    forget_identity(&one.slot());
+    {
+        let slot = one.slot();
+        let mut known = lock(&slot.known);
+        let sign_in = known.sign_in.as_mut().unwrap();
+        sign_in.access_token = Some(Secret("not valid".to_string()));
+        sign_in.refresh_token = None;
+    }
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+}
+
+#[test]
+fn a_comparison_that_takes_too_long() {
+    let hooks = Hooks {
+        sign_in_limit: Some(Duration::from_secs(2)),
+        ..Hooks::default()
+    };
+    let mut one = OneService::start_with(hooks, Vec::new(), FakeService::service);
+    one.sign_in_and_list();
+    let second = one.add_account("jira", "second");
+    let held = one.fake.hold(Step::Account);
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+    drop(held);
+
+    let check = one.services().check_of("jira");
+    let _under_way = check.try_lock().unwrap();
+    assert_eq!(sign_in_as(&one, &second, MEI), Ok(()));
+}
+
+#[test]
+fn two_accounts_at_once_for_the_same_person() {
+    let mut one = OneService::jira();
+    let second = one.add_account("jira", "second");
+    let services = one.services();
+    let [a, b] = [one.slot(), second].map(|slot| {
+        let url = one.connect_to(&slot, ORIGIN).unwrap();
+        let code = Returned::Code(Secret(one.fake.authorize(&url)));
+        let (_, pending) = services.returned(&state_of(&url), BROWSER).unwrap();
+        let services = services.clone();
+        async move { services.finish(&slot, pending, None, code).await }
+    });
+    let (a, b) = one.core.rt.block_on(async { tokio::join!(a, b) });
+    match (a, b) {
+        (Ok(()), refused) => assert_eq!(refused, same_as("main")),
+        (refused, done) => assert_eq!((refused, done), (same_as("second"), Ok(()))),
+    }
+    assert_eq!(one.count("service_sign_ins"), 1);
+}
+
+#[test]
+fn a_sign_in_renewed_while_it_is_compared() {
+    let (mut one, second) = with_two(FakeService::service);
+    let before = (one.count("service_sign_ins"), one.told());
+    one.fake.answer_next(Step::Initialize, Reply::Status(401));
+    let held = one.fake.hold(Step::Account);
+    one.fake.set_person(ANA, "Ana Diaz");
+    let url = one.connect_to(&second, ORIGIN).unwrap();
+    let code = Returned::Code(Secret(one.fake.authorize(&url)));
+    let services = one.services();
+    let (slot, pending) = services.returned(&state_of(&url), BROWSER).unwrap();
+    let finish = async move { services.finish(&slot, pending, None, code).await };
+    let finish = one.core.rt.spawn(finish);
+    held.reached();
+    assert_eq!(one.fake.seen(Step::Renew).len(), 1);
+    assert_eq!((one.count("service_sign_ins"), one.told()), before);
+    assert_eq!(second.sign_in(), None);
+    held.release();
+    assert_eq!(one.core.rt.block_on(finish).unwrap(), Ok(()));
+    one.core.restart();
+    let kept = one.services().slot(&second.id).unwrap().sign_in().unwrap();
+    assert_eq!(
+        kept.refresh_token.unwrap().0,
+        one.fake.newest_refresh_token()
+    );
+    assert_eq!(kept.identity.as_deref(), Some(ANA));
+    assert_eq!(kept.sites, Some(vec!["example.atlassian.net".to_string()]));
+    assert_eq!(one.fake.seen(Step::Renew).len(), 1);
 }

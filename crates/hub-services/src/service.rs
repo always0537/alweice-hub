@@ -22,6 +22,7 @@ pub struct Service {
     pub scopes: Vec<String>,
     pub sites: Option<Lookup>,
     pub account: Option<Lookup>,
+    pub identity: Option<Lookup>,
 }
 
 impl Service {
@@ -84,6 +85,12 @@ pub(crate) fn jira() -> Service {
             show: "/data/displayName".to_string(),
             keep: BTreeMap::new(),
         }),
+        identity: Some(Lookup {
+            tool: "getJiraCurrentUser".to_string(),
+            args: Map::from_iter([("cloudId".to_string(), Value::from("{cloudId}"))]),
+            show: "/data/accountId".to_string(),
+            keep: BTreeMap::new(),
+        }),
     }
 }
 
@@ -120,6 +127,12 @@ pub(crate) fn bitbucket() -> Service {
             keep: BTreeMap::new(),
         }),
         account: None,
+        identity: Some(Lookup {
+            tool: "atlassianUserInfo".to_string(),
+            args: Map::new(),
+            show: "/data/accountId".to_string(),
+            keep: BTreeMap::new(),
+        }),
     }
 }
 
@@ -181,6 +194,12 @@ pub(crate) fn slack() -> Service {
             show: "/result".to_string(),
             keep: BTreeMap::new(),
         }),
+        identity: Some(Lookup {
+            tool: "slack_read_user_profile".to_string(),
+            args: Map::from_iter([("response_format".to_string(), Value::from("detailed"))]),
+            show: "/result".to_string(),
+            keep: BTreeMap::new(),
+        }),
     }
 }
 
@@ -205,6 +224,12 @@ pub(crate) fn github() -> Service {
         scopes: vec!["offline_access".to_string()],
         sites: None,
         account: Some(Lookup {
+            tool: "get_me".to_string(),
+            args: Map::new(),
+            show: "/login".to_string(),
+            keep: BTreeMap::new(),
+        }),
+        identity: Some(Lookup {
             tool: "get_me".to_string(),
             args: Map::new(),
             show: "/login".to_string(),

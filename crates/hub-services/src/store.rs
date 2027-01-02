@@ -20,6 +20,7 @@ pub(crate) struct SignIn {
     pub(crate) renewed_at: Option<i64>,
     pub(crate) problem: Option<String>,
     pub(crate) signed_in_as: Option<String>,
+    pub(crate) identity: Option<String>,
     pub(crate) sites: Option<Vec<String>>,
     pub(crate) tools: Option<Arc<Vec<Value>>>,
     pub(crate) listed_at: Option<i64>,
@@ -239,7 +240,7 @@ fn switches(
 fn sign_in(c: &Connection, account: &str) -> rusqlite::Result<Option<SignIn>> {
     c.query_row(
         "SELECT client_id, access_token, expires_at, refresh_token, renewed_at, problem, signed_in_as,
-                sites, tools, listed_at, list_problem
+                sites, tools, listed_at, list_problem, identity
          FROM service_sign_ins WHERE account_id = ?1",
         [account],
         |r| {
@@ -257,6 +258,7 @@ fn sign_in(c: &Connection, account: &str) -> rusqlite::Result<Option<SignIn>> {
                 tools: json(r, 8)?.map(Arc::new),
                 listed_at: r.get(9)?,
                 list_problem: r.get(10)?,
+                identity: r.get(11)?,
             })
         },
     )
@@ -275,8 +277,8 @@ pub(crate) fn save_sign_in(c: &Connection, account: &str, s: &SignIn) -> rusqlit
     c.execute(
         "INSERT OR REPLACE INTO service_sign_ins
              (account_id, client_id, access_token, expires_at, refresh_token, renewed_at, problem,
-              signed_in_as, sites, tools, listed_at, list_problem)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              signed_in_as, sites, tools, listed_at, list_problem, identity)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             account,
             s.client_id,
@@ -290,6 +292,7 @@ pub(crate) fn save_sign_in(c: &Connection, account: &str, s: &SignIn) -> rusqlit
             tools.map(|tools| tools.to_string()),
             s.listed_at,
             s.list_problem,
+            s.identity,
         ],
     )?;
     Ok(())

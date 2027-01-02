@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_base::auth::same_secret;
 use hub_base::random_secret;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::app::OwnApp;
 use crate::errors::{Reason, SignInError, said};
@@ -191,7 +191,7 @@ impl Services {
         let OwnApp {
             client_id,
             client_secret,
-        } = app;
+        } = app.clone();
         let mut fields = vec![
             ("grant_type", "authorization_code"),
             ("code", &code.0),
@@ -205,7 +205,7 @@ impl Services {
         }
         let oauth = self.oauth(slot);
         match oauth.tokens("sign in", &metadata, &fields, deadline).await {
-            Ok(tokens) => self.signed_in(slot, client_id, tokens).await,
+            Ok(tokens) => self.signed_in(slot, app, tokens, deadline).await,
             Err(NoTokens::Grant(why)) => Err(SignInError::Refused(why)),
             Err(NoTokens::Client) if client_secret.is_some() => {
                 Err(SignInError::WrongClientIdOrSecret)
@@ -232,31 +232,44 @@ impl Services {
     async fn signed_in(
         &self,
         slot: &Arc<Slot>,
-        client_id: String,
+        app: OwnApp,
         tokens: Tokens,
+        deadline: Instant,
     ) -> Result<(), SignInError> {
-        let number = slot.next_number();
         let now = self.0.clock.now();
+        let new = SignIn {
+            number: slot.next_number(),
+            client_id: app.client_id.clone(),
+            expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
+            access_token: Some(tokens.access),
+            refresh_token: tokens.refresh,
+            renewed_at: Some(now),
+            problem: None,
+            signed_in_as: None,
+            identity: None,
+            sites: None,
+            tools: None,
+            listed_at: None,
+            list_problem: None,
+        };
+        let check = self.check_of(&slot.service.id);
+        let check = timeout_at(deadline, check.lock_owned()).await;
+        let new = match &check {
+            Ok(_alone) => self.of_another_person(slot, app, new, deadline).await?,
+            Err(_) => new,
+        };
         let kept = self.change(slot, move |_, old| {
             let (tools, listed_at) = old
                 .map(|old| (old.tools, old.listed_at))
                 .unwrap_or_default();
             Ok(Some(SignIn {
-                number,
-                client_id,
-                expires_at: tokens.lasts.map(|secs| now.saturating_add(secs)),
-                access_token: Some(tokens.access),
-                refresh_token: tokens.refresh,
-                renewed_at: Some(now),
-                problem: None,
-                signed_in_as: None,
-                sites: None,
                 tools,
                 listed_at,
-                list_problem: None,
+                ..new
             }))
         });
         kept.await.map_err(SignInError::Database)?;
+        drop(check);
         self.read_again(slot);
         Ok(())
     }
