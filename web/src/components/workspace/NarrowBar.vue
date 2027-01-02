@@ -89,7 +89,7 @@ const btn =
       <h1 class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg" data-test="narrow-title">
         <RenameField
           v-if="renaming"
-          class="h-7 w-full rounded-md border border-line-strong bg-surface px-1.5 text-fg focus:border-accent focus:outline-none"
+          class="h-7 w-full rounded-md border border-line-strong bg-surface px-1.5 text-fg focus-within:border-accent"
           :value="named.name"
           :placeholder="named.placeholder"
           :busy="renameBusy"
